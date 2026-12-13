@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-> Glanceable progress. Effortless quota tracking. A native macOS companion built in Swift & SwiftUI for monitoring live AI coding agents, dual-arc 5h/7d quotas, multi-currency subscriptions, and **local SVG GitHub Profile Cards**.
+> Glanceable progress. Effortless quota tracking. A native macOS companion built in Swift & SwiftUI for monitoring built-in and third-party AI coding agents, dual-arc 5h/7d quotas, multi-currency subscriptions, and **local SVG GitHub Profile Cards**.
 
 [Download for Mac (v1.1.2beta1 · Apple Silicon)](https://github.com/Lysandrazyq/tokenfield/releases/latest) · [Website](https://lysandrazyq.github.io/tokenfield/?lang=en) · [Changelog](CHANGELOG.md) · [Build Guide](docs/BUILD.en.md)
 
@@ -40,10 +40,10 @@
 
 ### 1. GitHub Profile Token Cards (Off by Default)
 
-> Aggregate daily token usage across all five AI coding tools, render static light & dark SVG cards locally on your Mac, and publish via your existing Git setup — numbers only, never prompts or code.
+> Aggregate daily token usage across all five built-in AI tools plus connected third-party agents, render static light & dark SVG cards locally on your Mac, and publish via your existing Git setup — numbers only, never prompts or code.
 
-- **Customizable Agents & Range**: Pick which AI tools appear on your cards, auto-hide zero-usage tools, and choose any rolling window from **7 to 180 days** (quick presets for 7 / 14 / 30 / 60 / 90 days). Your local JSONL ledger always preserves all five sources so toggling never loses history.
-- **Tailored Aesthetics & Privacy**: Optionally hide equivalent API cost to display your **Active Streak** instead; switch between 4 refined accent themes (*Ocean*, *Emerald*, *Violet*, *Amber*), two daily chart styles (*Bars* or *Heatmap Grid*), and Chinese or English SVG output with live side-by-side preview in Settings.
+- **Built-In + Third-Party Agents & Custom Range**: Pick which built-in and third-party AI tools appear on your cards, auto-hide zero-usage tools, and choose any rolling window from **7 to 180 days** (quick presets for 7 / 14 / 30 / 60 / 90 days). Your local JSONL ledger preserves full history, and wider SVG label columns accommodate long agent names cleanly.
+- **Tailored Aesthetics & Async Preview**: Optionally hide equivalent API cost to display your **Active Streak** instead; switch between 4 refined accent themes (*Ocean*, *Emerald*, *Violet*, *Amber*), two daily chart styles (*Bars* or *Heatmap Grid*), and Chinese or English SVG output with off-main-thread live side-by-side preview in Settings.
 - **Static & Local by Design**: Equal-height `500×312` light and dark SVGs using system sans-serif typography, thousands separators, zero `<script>` tags, and zero third-party rendering servers.
 - **One-Click `@2x` PNG Share Cards & Git Diagnostics**: Copy or save crisp Retina share cards without configuring Git, or run a read-only **Test Connection** check to verify your SSH key / credential helper in one click.
 - **Your Git, Your Keys & Custom Sync Interval**: Writes only to `tokenfield/` and an idempotent daily ledger (`tokenfield/data/<device>.jsonl`), then runs `git add / commit / pull --rebase / push` using your existing SSH key or Git credential helper. Configure custom auto-publish intervals (30m / 1h / 3h / 6h / 12h / daily, or 15-minute increments up to 7 days) with zero empty commits. Never force-pushes and never touches credentials.
@@ -63,29 +63,31 @@
 </p>
 ```
 
-### 2. Live Progress Across 5 AI Agents & Menu Bar Capsule
+### 2. Built-In 5 Sources + First-Class Third-Party Agents & Menu Bar Capsule
 
 | Tool | Local Read-Only Source |
 | :--- | :--- |
-| **Antigravity** | Local session summaries + open-source bridge plugin `antigravity-plugin/tokenfield-quota` |
+| **Antigravity** | Local session summaries + open-source bridge plugin `antigravity-plugin/tokenfield-quota` (independent `Gemini` & `Claude / GPT` 5h/7d pools) |
 | **Codex** | Read-only `~/.codex/sessions/` telemetry with Guardian approval grouping and live task phases |
 | **Claude Code** | `~/.claude/projects/` live task phases & automatic daily token accounting (with subagents, streaming deduplication & prompt cache pricing) |
 | **Gemini CLI** | `~/.gemini/tmp/` session activity & automatic daily token accounting (`input` / `cached` / `thoughts` / `output`) |
 | **Cursor** | Local workspace activity metadata |
+| **Third-Party Agents (First-Class)** | Auto-discovers `~/.tokenfield/agent-bridge/<agent-id>.json` (see [docs/AGENT-BRIDGE.md](docs/AGENT-BRIDGE.md)) plus built-in read-only local directory readers for **DeepSeek Harness**, **MiniMax**, and **OpenCode** with a one-click zero-token setup prompt in Settings |
 
-- Menu bar capsule splits up to **4 concurrent tasks independently** (`Agent·Stage`), paired with a crisp Control-Center-scale popover focusing strictly on live progress and pending approvals.
-- Native approval & privilege-elevation alerts (e.g. `sudo` / Touch ID / permission prompts) jump straight to the requesting host app when clicked — strictly silent while displays sleep.
-- Equal-weight multi-agent Overview grid with a built-in full-width **12-Week Consumption Heatmap & 24h Peak Distribution**, Dock-free by default, and native `SMAppService` launch at login.
+- **Custom Display Names & Menu Bar Short Tags**: Rename any built-in or third-party agent and set custom compact menu bar abbreviations (e.g., `DSH`, `OC`), with per-agent toggle, refresh, and removal in Settings.
+- **Menu Bar Live Capsule**: Splits up to **4 concurrent tasks independently** (`Agent·Stage`), includes an optional **Auto-Hide When Idle** toggle (hides after 30s of inactivity and reappears instantly on new tasks/approvals), supports third-party completion flashes, and opens a crisp native popover that jumps straight to the host app.
+- **Isolated AppKit Page Container & 120Hz Liquid Glass**: Each tab runs in an isolated `NSHostingController` detached when hidden, paired with 120Hz Core Animation transitions, seamless window titlebars, and an equal-height multi-agent Overview grid with a **12-Week Consumption Heatmap & 24h Peak Distribution**.
+- **Host-Jumping Approval & Elevation Alerts**: Native notifications for agent approvals and privilege prompts (`sudo` / Touch ID) focus the requesting host app on click — strictly silent while displays sleep.
 
-### 3. Unified 5h / 7d Dual-Arc Quota Rings
+### 3. Unified 5h / 7d Dual-Arc Quotas & True-Usability Reset Alerts
 
-- Outer arc tracks your 5-hour window; inner arc tracks your 7-day rolling limit — paired with native macOS desktop widgets.
-- Low-quota alerts (20% / 10%), pre-reset unused quota reminders, 7-day usage timeline, and one-shot quota recovery notices.
+- Outer arc tracks your 5-hour window; inner arc tracks your 7-day rolling limit (including Antigravity dual pools), paired with native macOS desktop widgets.
+- **Dual-Window Usability Resolution (`QuotaUsabilityResolver`)**: Suppresses false 5-hour reset alerts when the weekly quota is exhausted—reset notices only fire when all blocking windows recover and the agent is genuinely usable again—alongside low-quota (20% / 10%) and pre-reset waste guard alerts.
 
 ### 4. Multi-Currency Ledger, Bilingual UI & Local Backups
 
-- Track subscriptions, pay-as-you-go APIs, and balance accounts in **CNY / USD / JPY** with automatic reference exchange rates.
-- Full **English & Simplified Chinese** interface (follows macOS language or switchable live in Settings).
+- Track subscriptions, pay-as-you-go APIs, and balance accounts in **CNY / USD / JPY** with automatic reference exchange rates, unified into a single **Subscription Ledger** switching cleanly between Monthly Report and Cost Comparison.
+- Full **English & Simplified Chinese** interface (compiled binary `.strings`, follows macOS language or switchable in Settings).
 - Built-in automatic snapshots, restore preview, JSON export/import, and folder sync between Mac and iPhone.
 
 ---

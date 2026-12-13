@@ -33,7 +33,7 @@
       cardsTag: 'GITHUB PROFILE CARDS · 500×312 等高并排',
       themeLight: '浅色',
       themeDark: '深色',
-      cardsStatus: '支持自选展示 Agent、自定义 7–180 天范围、4 套配色、柱状图/热力格切换、中/英卡片与隐藏金额改显连续活跃天数。',
+      cardsStatus: '支持内置 5 源与第三方 Agent、自定义简称、7–180 天范围、4 套配色、柱状图/热力格切换、中/英卡片与隐藏金额改显连续活跃天数。',
       curRow1: 'ChatGPT Plus',
       curRow2: '日元订阅',
       curRow3: '人民币订阅',
@@ -62,8 +62,8 @@
       lbRaw: '原图 ↗',
       githubUrl: 'https://github.com/Lysandrazyq/tokenfield',
       screens: {
-        live: { title: '实时进度', caption: '5 源 AI 工具同屏追踪 · 零对话正文存储' },
-        overview: { title: '概览与账本', caption: '5h/7d 剩余额度与多币种订阅账单一屏汇总' }
+        live: { title: '实时进度', caption: '内置 5 源 + 第三方 Agent 同屏追踪 · 零对话正文存储' },
+        overview: { title: '概览与账本', caption: '5h/7d 双池额度、12 周热力图与多币种账单一屏汇总' }
       },
       quotaStates: {
         normal: { sl: '76%', ll: '88%', sr: '21:42 重置', lr: '周一 08:00 重置', msg: '两个周期都有余量，可以继续使用。' },
@@ -109,7 +109,7 @@
       cardsTag: 'GITHUB PROFILE CARDS · 500×312 SIDE BY SIDE',
       themeLight: 'Light',
       themeDark: 'Dark',
-      cardsStatus: 'Pick visible agents, customize 7–180 day windows, choose from 4 palettes, toggle Bars or Heatmap, switch card language, or swap cost for Active Streak.',
+      cardsStatus: 'Pick built-in & third-party agents, customize display names & short tags, 7–180 day windows, 4 palettes, Bars or Heatmap, bilingual output, or Active Streak.',
       curRow1: 'ChatGPT Plus',
       curRow2: 'JPY Plan',
       curRow3: 'CNY Plan',
@@ -138,8 +138,8 @@
       lbRaw: 'Full Size ↗',
       githubUrl: 'https://github.com/Lysandrazyq/tokenfield/blob/main/README.en.md',
       screens: {
-        live: { title: 'Live Activity', caption: 'Track 5 AI coding tools at once · Zero prompt storage' },
-        overview: { title: 'Overview & Ledger', caption: '5h/7d quotas and multi-currency subscriptions in one view' }
+        live: { title: 'Live Activity', caption: 'Track 5 built-in + third-party AI agents at once · Zero prompt storage' },
+        overview: { title: 'Overview & Ledger', caption: 'Dual-pool 5h/7d quotas, 12-week heatmap & multi-currency ledger in one view' }
       },
       quotaStates: {
         normal: { sl: '76%', ll: '88%', sr: 'Resets 21:42', lr: 'Resets Mon 08:00', msg: 'Plenty of headroom across both rolling windows.' },
