@@ -110,8 +110,37 @@ public enum GitHubCardSVGRenderer {
     ) -> String {
         let p = Palette.forTheme(theme, accentTheme: options.accentTheme)
         let isEN = options.language == .en
+
+        struct RenderedSourceRow {
+            let displayName: String
+            let tokens: Int64
+            let accentHexLight: String
+            let accentHexDark: String
+        }
+
+        let displayedRows: [RenderedSourceRow] =
+            summary.perSourceTotals.map {
+                RenderedSourceRow(
+                    displayName: $0.source.displayName,
+                    tokens: $0.tokens,
+                    accentHexLight: $0.source.accentHexLight,
+                    accentHexDark: $0.source.accentHexDark
+                )
+            }
+            + summary.customSourceTotals.map {
+                RenderedSourceRow(
+                    displayName: $0.displayName,
+                    tokens: $0.tokens,
+                    accentHexLight: $0.accentHexLight,
+                    accentHexDark: $0.accentHexDark
+                )
+            }
+
+        let rowCount = max(displayedRows.count, 1)
+        let extraRows = max(0, rowCount - 5)
         let width = cardWidth
-        let height = cardHeight
+        let height = cardHeight + extraRows * 24
+        let footerY = 296 + extraRows * 24
 
         let totalStr = formatInteger(summary.cumulativeTokens)
         let todayStr = formatInteger(summary.todayTokens)
@@ -127,9 +156,7 @@ public enum GitHubCardSVGRenderer {
             thirdMetricValue = isEN ? "\(summary.currentStreakDays)d" : "\(summary.currentStreakDays) 天"
         }
 
-        let displayedSources = summary.perSourceTotals
-        let rowCount = max(displayedSources.count, 1)
-        let maxSourceTokens = max(displayedSources.map(\.tokens).max() ?? 0, 1)
+        let maxSourceTokens = max(displayedRows.map(\.tokens).max() ?? 0, 1)
         let totalDouble = Double(max(summary.cumulativeTokens, 1))
 
         // Dynamically balance vertical rhythm when user displays fewer than 5 agents
@@ -149,15 +176,15 @@ public enum GitHubCardSVGRenderer {
             rowStep = 24; startY = 172; barHeight = 7
         }
 
-        let barX = 148
-        let barMaxWidth = 176.0
+        let barX = 160
+        let barMaxWidth = 164.0
         let barRadius = String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), Double(barHeight) / 2.0)
 
         var rowsSVG = ""
-        for (idx, item) in displayedSources.enumerated() {
+        for (idx, item) in displayedRows.enumerated() {
             let y = startY + idx * rowStep
-            let dotColor = theme == .light ? item.source.accentHexLight : item.source.accentHexDark
-            let label = escapeXML(item.source.displayName)
+            let dotColor = theme == .light ? item.accentHexLight : item.accentHexDark
+            let label = escapeXML(item.displayName)
             let countText = formatInteger(item.tokens)
             let pct: String
             if summary.cumulativeTokens > 0 {
@@ -192,8 +219,8 @@ public enum GitHubCardSVGRenderer {
         }
 
         let sourceHeaderText = isEN
-            ? "By Tool (\(displayedSources.count))"
-            : "分来源小计（\(displayedSources.count) 工具）"
+            ? "By Tool (\(displayedRows.count))"
+            : "分来源小计（\(displayedRows.count) 工具）"
         let streakHintSVG: String
         if options.showAPIValue && summary.currentStreakDays > 0 {
             let label = isEN ? "\(summary.currentStreakDays)-day streak" : "连续活跃 \(summary.currentStreakDays) 天"
@@ -209,9 +236,17 @@ public enum GitHubCardSVGRenderer {
         let asOfText = isEN ? "As of \(refDate)" : "截至 \(refDate)"
         let totalLabel = isEN ? "Total Tokens" : "累计总 Token"
         let todayLabel = isEN ? "Today" : "今日 Token"
-        let footerText = isEN
-            ? "Local aggregates · Local timezone · Zero prompts uploaded"
-            : "本地聚合统计 · 按本地时区划分日界 · 不含对话内容"
+        let windowDays = max(summary.dailySeries.count, summary.windowDays)
+        let footerText: String
+        if options.showAPIValue {
+            footerText = isEN
+                ? "Est. via public API rates (incl. cache) · Last \(windowDays)d · Ref. only"
+                : "公开官方 API 价目估算（含缓存）· 近 \(windowDays) 天 · 仅供参考"
+        } else {
+            footerText = isEN
+                ? "Local token total (incl. cache) · Last \(windowDays)d · Zero prompts"
+                : "纯本地 Token 汇总（含缓存）· 近 \(windowDays) 天 · 零对话上传"
+        }
 
         return """
         <svg xmlns="http://www.w3.org/2000/svg" width="\(width)" height="\(height)" viewBox="0 0 \(width) \(height)" role="img" aria-label="Tokenfield AI Token Stats">
@@ -238,7 +273,7 @@ public enum GitHubCardSVGRenderer {
             <text x="24" y="153" fill="\(p.textMuted)" font-size="11" font-weight="600">\(sourceHeaderText)</text>
             \(streakHintSVG)
         \(rowsSVG)
-            <text x="24" y="296" fill="\(p.textMuted)" font-size="10">\(footerText)</text>
+            <text x="24" y="\(footerY)" fill="\(p.textMuted)" font-size="10">\(footerText)</text>
           </g>
         </svg>
         """
@@ -307,8 +342,8 @@ public enum GitHubCardSVGRenderer {
         let activeHeader = isEN ? "Active Days" : "活跃天数"
         let activeSub = isEN ? "last \(totalDays) days" : "最近 \(totalDays) 天"
         let footerText = isEN
-            ? "Local aggregates · Local timezone · Zero prompts uploaded"
-            : "本地聚合统计 · 按本地时区划分日界 · 不含对话内容"
+            ? "Local aggregates (incl. cache) · Local timezone · Zero prompts"
+            : "本地聚合统计（含缓存）· 本地时区日界 · 不含对话内容"
 
         return """
         <svg xmlns="http://www.w3.org/2000/svg" width="\(width)" height="\(height)" viewBox="0 0 \(width) \(height)" role="img" aria-label="Tokenfield \(totalDays)-Day Daily Token Usage">

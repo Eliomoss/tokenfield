@@ -430,6 +430,7 @@ struct CraftSkeletonBar: View {
 /// Translucent macOS 26/27 window canvas with subtle ambient refraction layers so Liquid Glass cards
 /// catch crisp specular rims instead of sitting on a flat macOS 15 grey backdrop.
 struct ContinuumCanvasBackdrop: View {
+    var usesMaterial = true
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
 
@@ -439,8 +440,11 @@ struct ContinuumCanvasBackdrop: View {
                 .ignoresSafeArea()
         } else {
             ZStack {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
+                if usesMaterial {
+                    Rectangle().fill(.ultraThinMaterial)
+                } else {
+                    Color.nativePageBackground
+                }
                 LinearGradient(
                     colors: [
                         BrandPalette.accent.opacity(scheme == .dark ? 0.095 : 0.065),
@@ -498,17 +502,13 @@ struct ContinuumCard<Content: View>: View {
         // Per Apple macOS 26 HIG ("Liquid Glass"), content-layer cards inside ScrollViews use
         // luminous elevated translucent surfaces (reserving `.glassEffect` for floating controls,
         // buttons, segmented pills & navigation chrome) to avoid costly per-frame RenderBox resampling.
-        .background(fill, in: shape)
+        .background {
+            shape.fill(fill)
+                .shadow(color: .black.opacity(scheme == .dark ? 0.22 : 0.042), radius: 10, y: 3)
+        }
         .overlay {
             shape.strokeBorder(
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(scheme == .dark ? 0.16 : 0.88),
-                        Color.primary.opacity(contrast == .increased ? 0.24 : (scheme == .dark ? 0.08 : 0.085))
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
+                Color.primary.opacity(contrast == .increased ? 0.24 : (scheme == .dark ? 0.12 : 0.085)),
                 lineWidth: contrast == .increased ? 1.2 : 0.85
             )
             .allowsHitTesting(false)
@@ -523,11 +523,6 @@ struct ContinuumCard<Content: View>: View {
                     .allowsHitTesting(false)
             }
         }
-        .shadow(
-            color: Color.black.opacity(scheme == .dark ? 0.22 : 0.042),
-            radius: 10,
-            y: 3
-        )
         .scaleEffect(interactive && isHovered && !reduceMotion ? 1.004 : 1)
         .animation(TokenfieldMotion.interactive(reduceMotion: reduceMotion), value: isHovered)
         #if os(macOS)
@@ -551,7 +546,7 @@ extension View {
     }
 }
 
-// MARK: - Interactive Gliding Segmented Pill Control
+// MARK: - Native segmented selection
 
 struct CohesiveSegmentedBar<Option: Hashable>: View {
     struct Item: Identifiable {
@@ -569,100 +564,135 @@ struct CohesiveSegmentedBar<Option: Hashable>: View {
 
     let items: [Item]
     @Binding var selection: Option
-    @Namespace private var highlightNamespace
+    var expandsHorizontally = false
+    #if os(macOS)
+    @Namespace private var glassNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
+    @State private var trackWidth: CGFloat = 0
+    @GestureState private var draggedSelection: Option?
+    #endif
 
     var body: some View {
-        if #available(macOS 26.0, iOS 26.0, *) {
-            Picker("", selection: Binding(
-                get: { selection },
-                set: { newValue in
-                    withAnimation(TokenfieldMotion.selection(reduceMotion: reduceMotion)) {
-                        selection = newValue
-                    }
-                }
-            )) {
-                ForEach(items) { item in
-                    if let symbol = item.symbol {
-                        Label(LocalizedStringKey(item.title), systemImage: symbol)
-                            .tag(item.value)
-                    } else {
-                        Text(LocalizedStringKey(item.title))
-                            .tag(item.value)
-                    }
+        if (2...5).contains(items.count) {
+            if expandsHorizontally {
+                segmentedControl.frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    segmentedControl.fixedSize(horizontal: true, vertical: false)
+                    menuPicker
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            #if os(macOS)
-            .controlSize(.large)
-            #endif
         } else {
-            legacyCapsuleBar
+            menuPicker
         }
     }
 
-    private var legacyCapsuleBar: some View {
-        HStack(spacing: 3) {
-            ForEach(items) { item in
-                let selected = selection == item.value
-                Button {
-                    withAnimation(TokenfieldMotion.selection(reduceMotion: reduceMotion)) {
+    @ViewBuilder
+    private var segmentedControl: some View {
+        #if os(macOS)
+        if #available(macOS 26.0, *) {
+            glassPicker
+        } else {
+            segmentedPicker
+        }
+        #else
+        segmentedPicker
+        #endif
+    }
+
+    #if os(macOS)
+    private enum GlassID: Hashable {
+        case selection
+        case option(Option)
+    }
+
+    @available(macOS 26.0, *)
+    private var glassPicker: some View {
+        let highlighted = draggedSelection ?? selection
+        let currentTitle = items.first(where: { $0.value == selection })?.title ?? ""
+        return GlassEffectContainer(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(items) { item in
+                    let selected = item.value == highlighted
+                    Button {
                         selection = item.value
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        if let symbol = item.symbol {
-                            Image(systemName: symbol)
-                                .font(.caption.weight(.semibold))
-                        }
+                    } label: {
                         Text(LocalizedStringKey(item.title))
-                            .font(.subheadline.weight(selected ? .semibold : .medium))
+                            .font(.subheadline.weight(.medium))
                             .lineLimit(1)
+                            .foregroundStyle(selected ? BrandPalette.accent : .primary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Capsule())
                     }
-                    .foregroundStyle(selected ? BrandPalette.accent : Color.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .zIndex(1)
-                    .animation(.easeInOut(duration: 0.20), value: selected)
-                    .background {
-                        if selected {
-                            Capsule(style: .continuous)
-                                .fill(scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.92))
-                                .overlay {
-                                    Capsule(style: .continuous)
-                                        .fill(BrandPalette.accent.opacity(scheme == .dark ? 0.18 : 0.10))
-                                }
-                                .overlay {
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(
-                                            BrandPalette.accent.opacity(scheme == .dark ? 0.34 : 0.24),
-                                            lineWidth: 0.75
-                                        )
-                                }
-                                .shadow(
-                                    color: Color.black.opacity(scheme == .dark ? 0.24 : 0.08),
-                                    radius: 3.5,
-                                    y: 1
-                                )
-                                .matchedGeometryEffect(id: "cohesive-segment-pill", in: highlightNamespace)
-                        }
-                    }
-                    .contentShape(Capsule(style: .continuous))
+                    .buttonStyle(.plain)
+                    .glassEffect(
+                        selected ? .regular.tint(BrandPalette.accent.opacity(0.12)).interactive() : .identity,
+                        in: .capsule
+                    )
+                    .glassEffectID(selected ? GlassID.selection : .option(item.value), in: glassNamespace)
                 }
-                .buttonStyle(.plain)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trackWidth = $0 }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 5)
+                    .updating($draggedSelection) { drag, value, _ in value = segment(at: drag.location.x) }
+                    .onEnded { drag in
+                        if let target = segment(at: drag.location.x) { selection = target }
+                    }
+            )
+            .padding(3)
+            .background(Color.primary.opacity(0.05), in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.primary.opacity(0.08)).allowsHitTesting(false) }
+            .animation(TokenfieldMotion.selection(reduceMotion: reduceMotion), value: highlighted)
+        }
+        // Semantic accessibility without spawning a hidden NSSegmentedControl (avoids AutoLayout constraint overhead).
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue(Text(LocalizedStringKey(currentTitle)))
+        .accessibilityAdjustableAction { direction in
+            guard let idx = items.firstIndex(where: { $0.value == selection }) else { return }
+            switch direction {
+            case .increment where idx + 1 < items.count:
+                selection = items[idx + 1].value
+            case .decrement where idx > 0:
+                selection = items[idx - 1].value
+            default:
+                break
             }
         }
-        .padding(3)
-        .background(
-            Capsule(style: .continuous)
-                .fill(Color.primary.opacity(scheme == .dark ? 0.09 : 0.055))
-        )
-        .overlay(
-            Capsule(style: .continuous)
-                .strokeBorder(Color.primary.opacity(scheme == .dark ? 0.14 : 0.09), lineWidth: 0.75)
-        )
+    }
+
+    private func segment(at x: CGFloat) -> Option? {
+        guard trackWidth > 0, !items.isEmpty else { return nil }
+        let fraction = min(max(x / trackWidth, 0), 1)
+        let index = min(Int(fraction * CGFloat(items.count)), items.count - 1)
+        return items[index].value
+    }
+    #endif
+
+    private var segmentedPicker: some View {
+        Picker("选择", selection: $selection) {
+            ForEach(items) { item in
+                Text(LocalizedStringKey(item.title)).tag(item.value)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+    }
+
+    private var menuPicker: some View {
+        Picker("选择", selection: $selection) {
+            ForEach(items) { item in
+                if let symbol = item.symbol {
+                    Label(LocalizedStringKey(item.title), systemImage: symbol).tag(item.value)
+                } else {
+                    Text(LocalizedStringKey(item.title)).tag(item.value)
+                }
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
     }
 }
 
@@ -848,7 +878,185 @@ struct ContinuumPulseDot: View {
     }
 }
 
-/// Zero-CPU WindowServer CoreAnimation 3-bar equalizer wave on macOS.
+/// Meaningful live execution stage pipeline replacing decorative bouncing bars.
+/// Shows real workflow phase (`分析 › 读写 › 执行 › 审批/输出`), step count, and zero-CPU native elapsed timer.
+struct LiveExecutionStageStrip: View {
+    enum Stage: Int, CaseIterable {
+        case analyze = 0
+        case edit = 1
+        case execute = 2
+        case review = 3
+
+        var title: String {
+            switch self {
+            case .analyze: return "分析"
+            case .edit: return "读写"
+            case .execute: return "执行"
+            case .review: return "输出"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .analyze: return "sparkles"
+            case .edit: return "doc.text"
+            case .execute: return "terminal"
+            case .review: return "checkmark.circle"
+            }
+        }
+    }
+
+    let currentStage: Stage
+    let needsAttention: Bool
+    var stepCount: Int = 0
+    var startedAt: Date? = nil
+    var workspace: String? = nil
+    var compact: Bool = false
+
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let tone: Color = needsAttention ? BrandPalette.warning : BrandPalette.accent
+
+        HStack(spacing: compact ? 6 : 7) {
+            if compact {
+                let label = (currentStage == .review && needsAttention) ? "待审批" : currentStage.title
+                let icon = (currentStage == .review && needsAttention) ? "exclamationmark.triangle.fill" : currentStage.symbol
+                HStack(spacing: 4) {
+                    Image(systemName: icon)
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(LocalizedStringKey(label))
+                        .font(.caption.weight(.semibold))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .foregroundStyle(needsAttention ? Color.white : tone)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(
+                    needsAttention ? BrandPalette.warning : tone.opacity(scheme == .dark ? 0.20 : 0.13),
+                    in: Capsule(style: .continuous)
+                )
+            } else {
+                HStack(spacing: 4) {
+                    ForEach(Stage.allCases, id: \.rawValue) { stage in
+                        let isCurrent = stage == currentStage
+                        let isPassed = stage.rawValue < currentStage.rawValue
+                        let label = (stage == .review && needsAttention) ? "待审批" : stage.title
+                        let icon = (stage == .review && needsAttention) ? "exclamationmark.triangle.fill" : stage.symbol
+
+                        if stage.rawValue > 0 {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(.quaternary)
+                        }
+
+                        HStack(spacing: 3.5) {
+                            Image(systemName: icon)
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(LocalizedStringKey(label))
+                                .font(.caption2.weight(isCurrent ? .semibold : .medium))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(isCurrent ? (needsAttention ? Color.white : tone) : (isPassed ? Color.secondary : Color.secondary.opacity(0.52)))
+                        .padding(.horizontal, isCurrent ? 7.5 : 3.5)
+                        .padding(.vertical, isCurrent ? 3 : 2)
+                        .background {
+                            if isCurrent {
+                                Capsule(style: .continuous)
+                                    .fill(needsAttention ? BrandPalette.warning : tone.opacity(scheme == .dark ? 0.20 : 0.13))
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(scheme == .dark ? 0.06 : 0.04), in: Capsule(style: .continuous))
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            if stepCount > 0 {
+                Text("\(stepCount) 步")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(Color.primary.opacity(0.055), in: Capsule(style: .continuous))
+            }
+
+            if let startedAt {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(startedAt, style: .timer)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .background(Color.primary.opacity(0.055), in: Capsule(style: .continuous))
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
+            if !compact, let workspace, !workspace.isEmpty {
+                let cleanWorkspace: String = {
+                    let trimmed = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.contains("/") {
+                        let base = URL(fileURLWithPath: trimmed).lastPathComponent
+                        return base.isEmpty ? trimmed : base
+                    }
+                    return trimmed
+                }()
+                Text(cleanWorkspace)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(Color.primary.opacity(0.055), in: Capsule(style: .continuous))
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// Compact meaningful live stage pill for agent cards & sidebar dock (zero decorative bouncing bars).
+struct LiveStageCompactBadge: View {
+    let label: String
+    let symbol: String
+    let tone: Color
+    var startedAt: Date? = nil
+    var stepCount: Int = 0
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 9.5, weight: .semibold))
+            Text(LocalizedStringKey(label))
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+            if stepCount > 0 {
+                Text("· \(stepCount) 步")
+                    .font(.caption2.monospacedDigit())
+                    .opacity(0.85)
+            } else if let startedAt {
+                Text("·")
+                    .font(.caption2)
+                    .opacity(0.7)
+                Text(startedAt, style: .timer)
+                    .font(.caption2.monospacedDigit())
+                    .opacity(0.9)
+            }
+        }
+        .foregroundStyle(tone)
+        .padding(.horizontal, 7.5)
+        .padding(.vertical, 3)
+        .background(tone.opacity(0.12), in: Capsule(style: .continuous))
+    }
+}
+
+/// Zero-CPU WindowServer CoreAnimation 3-bar equalizer wave on macOS (retained only for legacy references).
 /// Animates `transform.scale.y` purely on WindowServer GPU with 0% main-thread CPU overhead.
 struct ContinuumWaveBars: View {
     let color: Color

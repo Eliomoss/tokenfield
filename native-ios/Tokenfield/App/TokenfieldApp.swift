@@ -40,7 +40,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         isBackgroundOnlyLaunch = MacLaunchAndDockManager.isSilentBackgroundLaunch()
-        MacLaunchAndDockManager.shared.applyDockPolicy()
+        MacLaunchAndDockManager.shared.startDynamicDockPolicyMonitoring()
         Self.pendingBootstrap?(self)
         if !hasBootstrappedMonitors {
             deferredBootstrap?()
@@ -70,7 +70,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
 
     private func bringMainWindowToFront() {
         isBackgroundOnlyLaunch = false
-        MacLaunchAndDockManager.shared.applyDockPolicy()
+        MacLaunchAndDockManager.shared.ensureRegularPolicyForVisibleWindow()
         NSApp.activate(ignoringOtherApps: true)
         if let mainWin = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isSheet && !($0 is NSPanel) }) {
             if mainWin.isMiniaturized { mainWin.deminiaturize(nil) }
@@ -92,6 +92,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
         claudeCode: ClaudeCodeMonitorStore,
         geminiCLI: GeminiCLIMonitorStore,
         cursorMonitor: CursorMonitorStore,
+        agentBridge: AgentBridgeMonitorStore,
         telemetryHub: TelemetryHub,
         wasteGuard: CodexQuotaWasteGuardStore,
         agentVisibility: AgentVisibilityPreferences,
@@ -120,20 +121,22 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
                     self?.bringMainWindowToFront()
                     navigation.openSettings()
                 },
-                onRequestRefresh: { [weak monitor, weak antigravity, weak claudeCode, weak geminiCLI, weak cursorMonitor] in
+                onRequestRefresh: { [weak monitor, weak antigravity, weak claudeCode, weak geminiCLI, weak cursorMonitor, weak agentBridge] in
                     let codexRef = monitor
                     let agyRef = antigravity
                     let claudeRef = claudeCode
                     let geminiRef = geminiCLI
                     let cursorRef = cursorMonitor
+                    let bridgeRef = agentBridge
                     Task {
                         async let agy: Void = agyRef?.refresh() ?? ()
                         async let claude: Void = claudeRef?.refresh() ?? ()
                         async let gemini: Void = geminiRef?.refresh() ?? ()
                         async let cursor: Void = cursorRef?.refresh() ?? ()
+                        async let bridge: Void = bridgeRef?.refresh() ?? ()
                         async let codexLogs: Void = codexRef?.refresh() ?? ()
                         await codexRef?.refreshAccountQuota(force: true)
-                        _ = await (agy, claude, gemini, cursor, codexLogs)
+                        _ = await (agy, claude, gemini, cursor, bridge, codexLogs)
                     }
                 },
                 onQuitApp: {
@@ -147,7 +150,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
                     islandPreferences.statusText = text
                 }
             )
-            capsule.setMode(islandPreferences.mode)
+            capsule.setMode(islandPreferences.mode, autoHideWhenIdle: islandPreferences.autoHideWhenIdle)
             liveCapsule = capsule
         }
 
@@ -186,7 +189,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
             }
         }
 
-        let syncAll: @MainActor () -> Void = { [weak self, weak statusBar, weak monitor, weak antigravity, weak claudeCode, weak geminiCLI, weak cursorMonitor, weak telemetryHub, weak wasteGuard, weak agentVisibility, weak folderSync, weak islandPreferences] in
+        let syncAll: @MainActor () -> Void = { [weak self, weak statusBar, weak monitor, weak antigravity, weak claudeCode, weak geminiCLI, weak cursorMonitor, weak agentBridge, weak telemetryHub, weak wasteGuard, weak agentVisibility, weak islandPreferences] in
             guard let monitor else { return }
             let now = Date()
             let showCodex = agentVisibility?.isEnabled(.codex) ?? true
@@ -206,6 +209,12 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
             let geminiHealthy = showGemini && (geminiCLI?.hasHealthyLog == true)
             let cursorSnap = showCursor ? cursorMonitor?.snapshot : nil
             let cursorHealthy = showCursor && (cursorMonitor?.hasHealthyLog == true)
+            let thirdPartyReports = (agentBridge?.reports ?? [])
+                .filter { agentVisibility?.isEnabled($0.source) ?? true }
+                .map { report -> AgentBridgeReport in
+                    guard let customName = agentVisibility?.displayName(for: report.source) else { return report }
+                    return report.withDisplayName(customName)
+                }
 
             statusBar?.update(
                 snapshot: codexSnap,
@@ -227,6 +236,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
                 geminiCLIConnected: geminiHealthy,
                 cursorSnapshot: cursorSnap,
                 cursorConnected: cursorHealthy,
+                thirdPartyReports: thirdPartyReports,
                 accountUsage: codexUsage,
                 now: now
             ) ?? DevLiveProgressSnapshot.make(
@@ -240,6 +250,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
                 geminiCLIConnected: geminiHealthy,
                 cursorSnapshot: cursorSnap,
                 cursorConnected: cursorHealthy,
+                thirdPartySessions: thirdPartyReports.flatMap(\.sessions),
                 accountUsage: codexUsage,
                 now: now
             )
@@ -250,7 +261,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
 
             let currentMode = islandPreferences?.mode ?? .menuBarCapsule
             statusBar?.setLiveCapsuleActive(currentMode == .menuBarCapsule || currentMode == .menuBarOnTask)
-            self?.liveCapsule?.setMode(currentMode)
+            self?.liveCapsule?.setMode(currentMode, autoHideWhenIdle: islandPreferences?.autoHideWhenIdle ?? true)
             self?.liveCapsule?.update(
                 progress: progress,
                 codexSnapshot: codexSnap,
@@ -263,9 +274,12 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
                 geminiCLIConnected: geminiHealthy,
                 cursorSnapshot: cursorSnap,
                 cursorConnected: cursorHealthy,
-                apiBudgetSummary: folderSync?.sharedUsage.budget,
+                thirdPartyReports: thirdPartyReports,
                 connectedSources: connectedLabel,
-                enabledSources: agentVisibility?.enabledSources ?? DevTaskSource.allCases
+                enabledSources: agentVisibility?.enabledSources ?? DevTaskSource.allCases,
+                shortTagResolver: { [weak agentVisibility] source in
+                    agentVisibility?.shortTag(for: source) ?? AgentVisibilityPreferences.defaultShortTag(for: source)
+                }
             )
 
             #if TOKENFIELD_MAC_LIVE_ACTIVITY
@@ -295,6 +309,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
         claudeCode.onStatusChange = syncAll
         geminiCLI.onStatusChange = syncAll
         cursorMonitor.onStatusChange = syncAll
+        agentBridge.onStatusChange = syncAll
         islandPreferences.onChange = { syncAll() }
         agentVisibility.onChange = { syncAll() }
         syncAll()
@@ -339,7 +354,6 @@ struct TokenfieldApp: App {
     @State private var agentVisibility = AgentVisibilityPreferences()
     @State private var updateService = AppUpdateService()
     @AppStorage("appearance") private var appearance = "system"
-    @AppStorage(AppLocalization.storageKey) private var appLanguage = "system"
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor(TokenfieldApplicationDelegate.self) private var applicationDelegate
@@ -348,12 +362,14 @@ struct TokenfieldApp: App {
     @State private var claudeCodeMonitor: ClaudeCodeMonitorStore
     @State private var geminiCLIMonitor = GeminiCLIMonitorStore()
     @State private var cursorMonitor = CursorMonitorStore()
+    @State private var agentBridge = AgentBridgeMonitorStore()
     @State private var telemetryHub = TelemetryHub()
     @State private var quotaAlerts: CodexQuotaAlertStore
     @State private var quotaResetReminders: CodexQuotaResetReminderStore
     @State private var quotaWasteGuard: CodexQuotaWasteGuardStore
     @State private var approvalReminders: CodexApprovalReminderStore
     @State private var quotaHistory: CodexQuotaHistoryStore
+    @State private var heatmapCache = ActivityHeatmapCache()
     @State private var codexStatusBar: CodexStatusBarController
     @State private var islandPreferences = DynamicIslandPreferences()
     @State private var githubCard = GitHubCardPublisherStore()
@@ -384,8 +400,13 @@ struct TokenfieldApp: App {
         let statusBar = CodexStatusBarController(navigation: notifications.codexNavigation)
         monitor.onQuotaContextChange = { [weak alerts, weak resets, weak history, weak monitor] quota, directory, healthy in
             alerts?.updateContext(quota: quota, directory: directory, healthy: healthy)
-            resets?.updateContext(quota: quota, directory: directory, healthy: healthy,
-                                  disconnected: monitor?.isExplicitlyDisconnected == true)
+            resets?.updateContext(
+                quota: quota,
+                directory: directory,
+                healthy: healthy,
+                disconnected: monitor?.isExplicitlyDisconnected == true,
+                accountUsage: monitor?.accountUsage ?? .init()
+            )
             history?.updateContext(quota: quota, directory: directory, healthy: healthy)
         }
         statusBar.onRequestRefresh = { [weak monitor] force in
@@ -416,6 +437,7 @@ struct TokenfieldApp: App {
         #if os(macOS)
         let gemini = _geminiCLIMonitor.wrappedValue
         let cursor = _cursorMonitor.wrappedValue
+        let bridge = _agentBridge.wrappedValue
         let hub = _telemetryHub.wrappedValue
         let wasteGuard = _quotaWasteGuard.wrappedValue
         let visibility = _agentVisibility.wrappedValue
@@ -429,6 +451,7 @@ struct TokenfieldApp: App {
                 claudeCode: claudeCode,
                 geminiCLI: gemini,
                 cursorMonitor: cursor,
+                agentBridge: bridge,
                 telemetryHub: hub,
                 wasteGuard: wasteGuard,
                 agentVisibility: visibility,
@@ -440,15 +463,14 @@ struct TokenfieldApp: App {
             statusBar.startAfterWindow()
             approval.start()
         }
-        // Start restoring monitors right away so silent background/login launches populate the menu bar capsule
-        // even before the main SwiftUI window ever opens.
         Task { @MainActor in
             async let c: Void = monitor.restore()
             async let a: Void = antigravity.restore()
             async let cl: Void = claudeCode.restore()
             async let g: Void = gemini.restore()
             async let cu: Void = cursor.restore()
-            _ = await (c, a, cl, g, cu)
+            async let b: Void = bridge.restore()
+            _ = await (c, a, cl, g, cu, b)
         }
         #endif
     }
@@ -477,93 +499,140 @@ struct TokenfieldApp: App {
     }
 
     private var rootContent: RootView {
+        #if os(macOS)
+        RootView(
+            macEnvironmentBundle: MacPageEnvironmentBundle(
+                store: store,
+                notifications: notifications,
+                cloud: cloud,
+                folderSync: folderSync,
+                exchangeRates: exchangeRates,
+                backupCenter: backupCenter,
+                updateService: updateService,
+                codexMonitor: codexMonitor,
+                antigravityMonitor: antigravityMonitor,
+                claudeCodeMonitor: claudeCodeMonitor,
+                geminiCLIMonitor: geminiCLIMonitor,
+                cursorMonitor: cursorMonitor,
+                agentBridge: agentBridge,
+                telemetryHub: telemetryHub,
+                quotaAlerts: quotaAlerts,
+                quotaResetReminders: quotaResetReminders,
+                quotaHistory: quotaHistory,
+                quotaWasteGuard: quotaWasteGuard,
+                approvalReminders: approvalReminders,
+                agentVisibility: agentVisibility,
+                menuBarPreferences: codexStatusBar.preferences,
+                islandPreferences: islandPreferences,
+                githubCard: githubCard,
+                heatmapCache: heatmapCache
+            )
+        )
+        #else
         RootView()
+        #endif
     }
 
     private var mainWindow: some View {
-            rootContent
-                .environment(store)
-                .environment(notifications)
-                .environment(cloud)
-                .environment(folderSync)
-                .environment(exchangeRates)
-                .environment(backupCenter)
-                .environment(agentVisibility)
-                .environment(updateService)
-                #if os(macOS)
-                .environment(codexMonitor)
-                .environment(antigravityMonitor)
-                .environment(claudeCodeMonitor)
-                .environment(geminiCLIMonitor)
-                .environment(cursorMonitor)
-                .environment(telemetryHub)
-                .environment(quotaAlerts)
-                .environment(quotaResetReminders)
-                .environment(quotaWasteGuard)
-                .environment(approvalReminders)
-                .environment(quotaHistory)
-                .environment(codexStatusBar.preferences)
-                .environment(islandPreferences)
-                .environment(githubCard)
-                .task {
-                    applicationDelegate.setMainWindowOpener {
-                        openWindow(id: "tokenfield-main")
-                    }
-                    applicationDelegate.registerBootstrap {
-                        applicationDelegate.connectLiveMonitors(
-                            codex: codexMonitor,
-                            antigravity: antigravityMonitor,
-                            claudeCode: claudeCodeMonitor,
-                            geminiCLI: geminiCLIMonitor,
-                            cursorMonitor: cursorMonitor,
-                            telemetryHub: telemetryHub,
-                            wasteGuard: quotaWasteGuard,
-                            agentVisibility: agentVisibility,
-                            folderSync: folderSync,
-                            statusBar: codexStatusBar,
-                            navigation: notifications.codexNavigation,
-                            islandPreferences: islandPreferences
-                        )
-                        codexStatusBar.startAfterWindow()
-                    }
+        rootContent
+            .environment(store)
+            .environment(notifications)
+            .environment(cloud)
+            .environment(folderSync)
+            .environment(exchangeRates)
+            .environment(backupCenter)
+            .environment(agentVisibility)
+            .environment(updateService)
+            #if os(macOS)
+            .environment(codexMonitor)
+            .environment(antigravityMonitor)
+            .environment(claudeCodeMonitor)
+            .environment(geminiCLIMonitor)
+            .environment(cursorMonitor)
+            .environment(agentBridge)
+            .environment(telemetryHub)
+            .environment(quotaAlerts)
+            .environment(quotaResetReminders)
+            .environment(quotaWasteGuard)
+            .environment(approvalReminders)
+            .environment(quotaHistory)
+            .environment(heatmapCache)
+            .environment(codexStatusBar.preferences)
+            .environment(islandPreferences)
+            .environment(githubCard)
+            .task {
+                applicationDelegate.setMainWindowOpener {
+                    openWindow(id: "tokenfield-main")
                 }
-                .task { approvalReminders.start() }
-                .task {
-                    // Publish initial digest immediately, again after monitors warm up, then every 60s
+                applicationDelegate.registerBootstrap {
+                    applicationDelegate.connectLiveMonitors(
+                        codex: codexMonitor,
+                        antigravity: antigravityMonitor,
+                        claudeCode: claudeCodeMonitor,
+                        geminiCLI: geminiCLIMonitor,
+                        cursorMonitor: cursorMonitor,
+                        agentBridge: agentBridge,
+                        telemetryHub: telemetryHub,
+                        wasteGuard: quotaWasteGuard,
+                        agentVisibility: agentVisibility,
+                        folderSync: folderSync,
+                        statusBar: codexStatusBar,
+                        navigation: notifications.codexNavigation,
+                        islandPreferences: islandPreferences
+                    )
+                    codexStatusBar.startAfterWindow()
+                }
+            }
+            .task { approvalReminders.start() }
+            .task {
+                publishCrossDeviceDigest()
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                while !Task.isCancelled {
                     publishCrossDeviceDigest()
-                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                    while !Task.isCancelled {
-                        publishCrossDeviceDigest()
-                        await githubCard.evaluateDailyAutoPublishIfNeeded {
-                            GitHubCardAggregationInput(
-                                codexSnapshot: codexMonitor.snapshot,
-                                antigravitySnapshot: antigravityMonitor.snapshot,
-                                claudeCodeSnapshot: claudeCodeMonitor.snapshot,
-                                geminiCLISnapshot: geminiCLIMonitor.snapshot,
-                                cursorSnapshot: cursorMonitor.snapshot,
-                                accounts: store.accounts,
-                                usages: store.usage,
-                                catalog: store.catalog,
-                                settings: store.settings
-                            )
+                    let enabledThirdPartyReports = agentBridge.reports
+                        .filter { agentVisibility.isEnabled($0.source) }
+                        .map { $0.withDisplayName(agentVisibility.displayName(for: $0.source)) }
+                    let enabledDiscoveredAgents = agentBridge.discoveredAgents
+                        .filter { agentVisibility.isEnabled($0.source) }
+                        .map { agent -> DiscoveredThirdPartyAgent in
+                            var copy = agent
+                            copy.displayName = agentVisibility.displayName(for: agent.source)
+                            return copy
                         }
-                        do { try await Task.sleep(for: .seconds(60)) } catch { break }
+                    let availableThirdParty = githubCard.availableThirdPartyAgents(
+                        from: enabledThirdPartyReports,
+                        discovered: enabledDiscoveredAgents
+                    )
+                    await githubCard.evaluateDailyAutoPublishIfNeeded(availableThirdPartyAgents: availableThirdParty) {
+                        GitHubCardAggregationInput(
+                            codexSnapshot: codexMonitor.snapshot,
+                            antigravitySnapshot: antigravityMonitor.snapshot,
+                            claudeCodeSnapshot: claudeCodeMonitor.snapshot,
+                            geminiCLISnapshot: geminiCLIMonitor.snapshot,
+                            cursorSnapshot: cursorMonitor.snapshot,
+                            thirdPartyReports: enabledThirdPartyReports,
+                            accounts: store.accounts,
+                            usages: store.usage,
+                            catalog: store.catalog,
+                            settings: store.settings
+                        )
                     }
+                    do { try await Task.sleep(for: .seconds(60)) } catch { break }
                 }
-                .onChange(of: codexMonitor.accountUsage) { _, _ in
-                    publishCrossDeviceDigest()
-                }
-                #endif
-                .tint(BrandPalette.control)
-                .environment(\.locale, AppLocalization.locale(for: appLanguage))
-                .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)
-                .animation(.easeInOut(duration: 0.26), value: BrandThemeStore.shared.tone)
-                .animation(.easeInOut(duration: 0.22), value: BrandThemeStore.shared.customHex)
-                #if os(macOS)
-                .onChange(of: appearance) { _, _ in
-                    Self.animateWindowAppearanceCrossfade()
-                }
-                #endif
+            }
+            .onChange(of: codexMonitor.accountUsage) { _, _ in
+                publishCrossDeviceDigest()
+            }
+            #endif
+            .tint(BrandPalette.control)
+            .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)
+            .animation(.easeInOut(duration: 0.26), value: BrandThemeStore.shared.tone)
+            .animation(.easeInOut(duration: 0.22), value: BrandThemeStore.shared.customHex)
+            #if os(macOS)
+            .onChange(of: appearance) { _, _ in
+                Self.animateWindowAppearanceCrossfade()
+            }
+            #endif
     }
 
     #if os(macOS)

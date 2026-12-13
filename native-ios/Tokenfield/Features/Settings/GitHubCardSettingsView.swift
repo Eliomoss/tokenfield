@@ -4,6 +4,64 @@ import SwiftUI
 import TokenfieldCore
 import UniformTypeIdentifiers
 
+/// Off-main-thread cached summary model so `GitHubCardSettingsView.body` stays < 1ms
+/// and never blocks page switches with synchronous ledger/streak computation.
+@MainActor
+@Observable
+private final class GitHubCardPreviewModel {
+    private(set) var summary: GitHubCardSummary
+    @ObservationIgnored private var pendingTask: Task<Void, Never>?
+
+    init() {
+        let today = DateCodec.day(Date())
+        self.summary = GitHubCardSummary(
+            referenceDate: today,
+            cumulativeTokens: 0,
+            todayTokens: 0,
+            equivalentAPIValue: nil,
+            displayCurrency: .cny,
+            perSourceTotals: GitHubCardSource.allCases.map { GitHubCardSourceTotal(source: $0, tokens: 0) },
+            customSourceTotals: [],
+            dailySeries: [],
+            peakDayDate: nil,
+            peakDayTokens: 0,
+            sevenDayAverageTokens: 0,
+            activeDaysIn60: 0
+        )
+    }
+
+    func scheduleRefresh(
+        input: GitHubCardAggregationInput,
+        cachedDeviceLedger: [GitHubCardDailyRecord],
+        cachedOtherLedgers: [[GitHubCardDailyRecord]],
+        options: GitHubCardRenderOptions
+    ) {
+        pendingTask?.cancel()
+        pendingTask = Task { [weak self] in
+            let computed = await Task.detached(priority: .utility) {
+                let now = Date()
+                let calendar = Calendar.current
+                let fresh = GitHubCardAggregator.aggregate(input: input, now: now, calendar: calendar)
+                let mergedDevice = GitHubCardLedger.upsert(existing: cachedDeviceLedger, updates: fresh)
+                let combined = cachedOtherLedgers.isEmpty
+                    ? mergedDevice
+                    : GitHubCardLedger.mergeAcrossDevices([mergedDevice] + cachedOtherLedgers)
+                return GitHubCardAggregator.summarize(
+                    records: combined,
+                    settings: input.settings,
+                    options: options,
+                    now: now,
+                    calendar: calendar
+                )
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            if self.summary != computed {
+                self.summary = computed
+            }
+        }
+    }
+}
+
 /// macOS Settings view for "GitHub 主页卡片" — local SVG generation + git push to profile repository.
 struct GitHubCardSettingsView: View {
     @Environment(AppStore.self) private var store
@@ -13,10 +71,31 @@ struct GitHubCardSettingsView: View {
     @Environment(ClaudeCodeMonitorStore.self) private var claudeCodeMonitor
     @Environment(GeminiCLIMonitorStore.self) private var geminiCLIMonitor
     @Environment(CursorMonitorStore.self) private var cursorMonitor
+    @Environment(AgentBridgeMonitorStore.self) private var agentBridge
+    @Environment(AgentVisibilityPreferences.self) private var agentVisibility
+    @Environment(\.isPageActive) private var isPageActive
 
+    @State private var previewModel = GitHubCardPreviewModel()
     @State private var copiedReadme = false
     @State private var selectingRepoFolder = false
     @State private var previewTheme: GitHubCardTheme = .light
+
+    private var enabledThirdPartyReports: [AgentBridgeReport] {
+        agentBridge.reports
+            .filter { agentVisibility.isEnabled($0.source) }
+            .map { $0.withDisplayName(agentVisibility.displayName(for: $0.source)) }
+    }
+
+    private var availableThirdPartyAgents: [GitHubCardThirdPartyAgent] {
+        let enabledDiscovered = agentBridge.discoveredAgents
+            .filter { agentVisibility.isEnabled($0.source) }
+            .map { agent -> DiscoveredThirdPartyAgent in
+                var copy = agent
+                copy.displayName = agentVisibility.displayName(for: agent.source)
+                return copy
+            }
+        return publisher.availableThirdPartyAgents(from: enabledThirdPartyReports, discovered: enabledDiscovered)
+    }
 
     private var currentInput: GitHubCardAggregationInput {
         GitHubCardAggregationInput(
@@ -25,6 +104,7 @@ struct GitHubCardSettingsView: View {
             claudeCodeSnapshot: claudeCodeMonitor.snapshot,
             geminiCLISnapshot: geminiCLIMonitor.snapshot,
             cursorSnapshot: cursorMonitor.snapshot,
+            thirdPartyReports: enabledThirdPartyReports,
             accounts: store.accounts,
             usages: store.usage,
             catalog: store.catalog,
@@ -32,9 +112,34 @@ struct GitHubCardSettingsView: View {
         )
     }
 
+    private var previewRefreshKey: Int {
+        var hasher = Hasher()
+        hasher.combine(isPageActive)
+        hasher.combine(store.revision)
+        hasher.combine(publisher.config.visibleSources)
+        hasher.combine(publisher.config.hiddenThirdPartySourceIDs)
+        hasher.combine(publisher.config.hideZeroSources)
+        hasher.combine(publisher.config.windowDays)
+        hasher.combine(publisher.config.showAPIValue)
+        hasher.combine(publisher.config.accentTheme)
+        hasher.combine(publisher.config.dailyChartStyle)
+        hasher.combine(publisher.config.cardLanguage)
+        hasher.combine(publisher.cachedDeviceLedger.count)
+        hasher.combine(publisher.cachedOtherLedgers.count)
+        hasher.combine(codexMonitor.snapshot?.sessions.count ?? 0)
+        hasher.combine(antigravityMonitor.snapshot?.dailyTokenUsage.count ?? 0)
+        hasher.combine(antigravityMonitor.snapshot?.quotaBridge?.updatedAt)
+        hasher.combine(claudeCodeMonitor.snapshot?.dailyTokenUsage.count ?? 0)
+        hasher.combine(geminiCLIMonitor.snapshot?.dailyTokenUsage.count ?? 0)
+        hasher.combine(enabledThirdPartyReports.map { "\($0.id):\($0.displayName):\($0.updatedAt.timeIntervalSince1970)" })
+        return hasher.finalize()
+    }
+
     var body: some View {
         @Bindable var publisher = publisher
-        let summary = publisher.previewSummary(input: currentInput)
+        let thirdPartyAgents = availableThirdPartyAgents
+        let renderOptions = publisher.config.renderOptions(availableThirdPartyAgents: thirdPartyAgents)
+        let summary = previewModel.summary
         let readmeSnippet = GitHubCardReadmeSnippet.markdown(
             repository: publisher.config.sanitizedRepository ?? publisher.config.repository
         )
@@ -43,20 +148,36 @@ struct GitHubCardSettingsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 masterSwitchCard(publisher: $publisher)
                 configurationCard(publisher: $publisher)
-                customizationCard(publisher: $publisher)
-                previewAndPublishCard(summary: summary, options: publisher.config.renderOptions)
+                customizationCard(publisher: $publisher, thirdPartyAgents: thirdPartyAgents)
+                previewAndPublishCard(summary: summary, options: renderOptions, thirdPartyAgents: thirdPartyAgents)
                 readmeSnippetCard(snippet: readmeSnippet)
             }
             .padding(24)
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .background { AppBackdrop() }
-        .localizedNavigationTitle("GitHub 主页卡片")
-        .task {
+        .background(Color.clear)
+        .task(id: isPageActive) {
+            guard isPageActive else { return }
             await publisher.refreshCachedLedgers()
+            previewModel.scheduleRefresh(
+                input: currentInput,
+                cachedDeviceLedger: publisher.cachedDeviceLedger,
+                cachedOtherLedgers: publisher.cachedOtherLedgers,
+                options: publisher.config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents)
+            )
+        }
+        .onChange(of: previewRefreshKey) { _, _ in
+            guard isPageActive else { return }
+            previewModel.scheduleRefresh(
+                input: currentInput,
+                cachedDeviceLedger: publisher.cachedDeviceLedger,
+                cachedOtherLedgers: publisher.cachedOtherLedgers,
+                options: publisher.config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents)
+            )
         }
         .onChange(of: self.publisher.config.sanitizedDeviceFilename) { _, _ in
+            guard isPageActive else { return }
             Task { await self.publisher.refreshCachedLedgers() }
         }
         .fileImporter(
@@ -83,7 +204,7 @@ struct GitHubCardSettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("GitHub 主页卡片")
                         .font(.headline)
-                    Text("将 5 个 AI 工具（Claude Code / Codex / Gemini CLI / Cursor / Antigravity）的每日 token 聚合统计在本地渲染为浅色与深色 SVG，通过本机 Git 推送至你的 GitHub 主页仓库。")
+                    Text("将内置及已接入第三方 AI 工具（如 DeepSeek Harness 等）的每日 token 聚合统计在本地渲染为浅色与深色 SVG，通过本机 Git 推送至你的 GitHub 主页仓库。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -136,7 +257,7 @@ struct GitHubCardSettingsView: View {
                     .font(.system(.subheadline, design: .monospaced))
                     .accessibilityIdentifier("settings.github-card.repository")
                 if !repoValid {
-                    Text("请输入有效的 owner/repo 格式，例如 Lysandrazyq/Lysandrazyq。")
+                    Text("请输入有效的 owner/repo 格式，例如 yourname/yourname。")
                         .font(.caption2)
                         .foregroundStyle(BrandPalette.critical)
                 }
@@ -161,7 +282,7 @@ struct GitHubCardSettingsView: View {
                         selectingRepoFolder = true
                     }
                     .buttonStyle(ContinuumGlassButtonStyle())
-                    .disabled(self.publisher.isPublishing || self.publisher.isTestingConnection)
+                    .disabled(self.publisher.isPublishing || self.publisher.isTestingConnection || self.publisher.isCompactingCache)
                     .accessibilityIdentifier("settings.github-card.choose-folder")
 
                     if self.publisher.hasLocalRepository {
@@ -178,15 +299,46 @@ struct GitHubCardSettingsView: View {
                             }
                         }
                         .buttonStyle(ContinuumGlassButtonStyle())
-                        .disabled(self.publisher.isPublishing || self.publisher.isTestingConnection)
+                        .disabled(self.publisher.isPublishing || self.publisher.isTestingConnection || self.publisher.isCompactingCache)
                         .accessibilityIdentifier("settings.github-card.test-connection")
 
                         Button("清除") {
                             self.publisher.clearRepositoryFolder()
                         }
                         .buttonStyle(ContinuumGlassButtonStyle())
-                        .disabled(self.publisher.isPublishing || self.publisher.isTestingConnection)
+                        .disabled(self.publisher.isPublishing || self.publisher.isTestingConnection || self.publisher.isCompactingCache)
                     }
+                }
+
+                if self.publisher.hasLocalRepository {
+                    HStack(spacing: 10) {
+                        let sizeLabel = self.publisher.localGitCacheBytes.map(GitHubCardPublisherStore.formatByteCount) ?? "计算中…"
+                        Image(systemName: "internaldrive")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("本地 .git 历史缓存：\(sizeLabel)（4 张 SVG 原地覆盖无副本，发布后自动轻度压缩）")
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 6)
+                        Button {
+                            Task { await self.publisher.compactGitCache() }
+                        } label: {
+                            if self.publisher.isCompactingCache {
+                                HStack(spacing: 5) {
+                                    ProgressView().controlSize(.mini)
+                                    Text("清理中…")
+                                }
+                            } else {
+                                Label("清理 Git 缓存", systemImage: "sparkles")
+                            }
+                        }
+                        .buttonStyle(ContinuumGlassButtonStyle())
+                        .disabled(self.publisher.isPublishing || self.publisher.isTestingConnection || self.publisher.isCompactingCache)
+                        .accessibilityIdentifier("settings.github-card.compact-git-cache")
+                    }
+                    .padding(.top, 2)
                 }
             }
 
@@ -293,19 +445,23 @@ struct GitHubCardSettingsView: View {
 
     // MARK: - Customization Options (Agents, Days, Theme, Chart Style, Privacy)
 
-    private func customizationCard(publisher: Bindable<GitHubCardPublisherStore>) -> some View {
+    private func customizationCard(
+        publisher: Bindable<GitHubCardPublisherStore>,
+        thirdPartyAgents: [GitHubCardThirdPartyAgent]
+    ) -> some View {
         let cfg = self.publisher.config
+        let thirdPartyIDs = thirdPartyAgents.map(\.id)
 
         return ContinuumCard(padding: 18, cornerRadius: 18) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("自定义卡片内容与外观")
                     .font(.headline)
-                Text("只影响渲染出的 SVG 卡片样式；本地 JSONL 账本始终保留全部 5 个工具数据，随时切换不丢历史。")
+                Text("只影响渲染出的 SVG 卡片样式；本地 JSONL 账本始终保留全部内置及已接入第三方工具数据，随时切换不丢历史。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            // 1. Agent visibility selection
+            // 1. Agent visibility selection (built-in + dynamically connected third-party agents)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("展示的 AI 工具")
@@ -317,11 +473,19 @@ struct GitHubCardSettingsView: View {
                         .font(.caption)
                 }
 
-                HStack(spacing: 8) {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 112, maximum: 180), spacing: 8, alignment: .leading)],
+                    alignment: .leading,
+                    spacing: 8
+                ) {
                     ForEach(GitHubCardSource.allCases) { source in
                         let selected = cfg.isSourceVisible(source)
                         Button {
-                            self.publisher.config.setSource(source, visible: !selected)
+                            self.publisher.config.setSource(
+                                source,
+                                visible: !selected,
+                                availableThirdPartyIDs: thirdPartyIDs
+                            )
                         } label: {
                             HStack(spacing: 6) {
                                 Circle()
@@ -329,6 +493,7 @@ struct GitHubCardSettingsView: View {
                                     .frame(width: 7, height: 7)
                                 Text(source.displayName)
                                     .font(.caption.weight(.medium))
+                                    .lineLimit(1)
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
@@ -345,6 +510,41 @@ struct GitHubCardSettingsView: View {
                             .foregroundStyle(selected ? .primary : .secondary)
                         }
                         .buttonStyle(.plain)
+                    }
+
+                    ForEach(thirdPartyAgents) { agent in
+                        let selected = cfg.isThirdPartySourceVisible(agent.id)
+                        Button {
+                            self.publisher.config.setThirdPartySource(
+                                agent.id,
+                                visible: !selected,
+                                availableThirdPartyIDs: thirdPartyIDs
+                            )
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color(hex: agent.accentHexLight))
+                                    .frame(width: 7, height: 7)
+                                Text(agent.displayName)
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                selected ? BrandPalette.accent.opacity(0.14) : Color.primary.opacity(0.04),
+                                in: Capsule()
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    selected ? BrandPalette.accent.opacity(0.65) : Color.primary.opacity(0.08),
+                                    lineWidth: 1
+                                )
+                            )
+                            .foregroundStyle(selected ? .primary : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings.github-card.third-party.\(agent.id)")
                     }
                 }
             }
@@ -443,28 +643,20 @@ struct GitHubCardSettingsView: View {
                     Text("每日图样式")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Picker("每日图样式", selection: publisher.config.dailyChartStyle) {
-                        ForEach(GitHubCardDailyChartStyle.allCases) { style in
-                            Text(LocalizedStringKey(style.displayName)).tag(style)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 150)
+                    CohesiveSegmentedBar(
+                        items: GitHubCardDailyChartStyle.allCases.map { .init($0, title: $0.displayName) },
+                        selection: publisher.config.dailyChartStyle
+                    )
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("卡片语言")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Picker("卡片语言", selection: publisher.config.cardLanguage) {
-                        ForEach(GitHubCardLanguage.allCases) { lang in
-                            Text(lang.displayName).tag(lang)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 150)
+                    CohesiveSegmentedBar(
+                        items: GitHubCardLanguage.allCases.map { .init($0, title: $0.displayName) },
+                        selection: publisher.config.cardLanguage
+                    )
                 }
             }
 
@@ -472,9 +664,10 @@ struct GitHubCardSettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("展示等价 API 价值")
                         .font(.subheadline.weight(.medium))
-                    Text("关闭后不对外展示折算金额，卡片第 3 栏将自动切换为「连续活跃天数（Streak）」。")
+                    Text("按公开官方 API 价目（区分输入 / 缓存写入 / 缓存读取 / 输出）与所选时间范围折算，仅供参考，不等同于实际订阅账单；关闭后第 3 栏将切换为「连续活跃天数（Streak）」。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 10)
                 Toggle("展示等价 API 价值", isOn: publisher.config.showAPIValue)
@@ -488,7 +681,8 @@ struct GitHubCardSettingsView: View {
 
     private func previewAndPublishCard(
         summary: GitHubCardSummary,
-        options: GitHubCardRenderOptions
+        options: GitHubCardRenderOptions,
+        thirdPartyAgents: [GitHubCardThirdPartyAgent]
     ) -> some View {
         let canPublish = publisher.config.enabled
             && publisher.hasLocalRepository
@@ -505,18 +699,19 @@ struct GitHubCardSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Picker("预览外观", selection: $previewTheme) {
-                    Text("浅色").tag(GitHubCardTheme.light)
-                    Text("深色").tag(GitHubCardTheme.dark)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 112)
+                CohesiveSegmentedBar(
+                    items: [
+                        .init(GitHubCardTheme.light, title: "浅色"),
+                        .init(GitHubCardTheme.dark, title: "深色")
+                    ],
+                    selection: $previewTheme
+                )
 
                 Button {
                     let input = currentInput
+                    let agents = thirdPartyAgents
                     Task {
-                        _ = await publisher.publishNow(input: input)
+                        _ = await publisher.publishNow(input: input, availableThirdPartyAgents: agents)
                     }
                 } label: {
                     if publisher.isPublishing {
@@ -714,6 +909,13 @@ private struct GitHubCardShareExportView: View {
 // MARK: - Lightweight Native Live Preview Tiles (Matching 500x312 SVG Output)
 
 private struct GitHubCardStatsPreviewTile: View {
+    private struct TileRow: Identifiable {
+        let id: String
+        let name: String
+        let tokens: Int64
+        let colorHex: String
+    }
+
     let summary: GitHubCardSummary
     let theme: GitHubCardTheme
     let options: GitHubCardRenderOptions
@@ -728,7 +930,26 @@ private struct GitHubCardStatsPreviewTile: View {
         let muted = Color(hex: isLight ? "#6B7280" : "#94A3B8")
         let track = Color(hex: isLight ? "#EBEDF0" : "#1E2430")
         let accent = Color(hex: isLight ? options.accentTheme.accentHexLight : options.accentTheme.accentHexDark)
-        let maxSrc = max(summary.perSourceTotals.map(\.tokens).max() ?? 0, 1)
+
+        let rows: [TileRow] =
+            summary.perSourceTotals.map {
+                TileRow(
+                    id: $0.source.rawValue,
+                    name: $0.source.displayName,
+                    tokens: $0.tokens,
+                    colorHex: isLight ? $0.source.accentHexLight : $0.source.accentHexDark
+                )
+            }
+            + summary.customSourceTotals.map {
+                TileRow(
+                    id: "tp-\($0.id)",
+                    name: $0.displayName,
+                    tokens: $0.tokens,
+                    colorHex: isLight ? $0.accentHexLight : $0.accentHexDark
+                )
+            }
+        let maxSrc = max(rows.map(\.tokens).max() ?? 0, 1)
+        let extraHeight = CGFloat(max(0, rows.count - 5)) * 16
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -757,7 +978,7 @@ private struct GitHubCardStatsPreviewTile: View {
             .background(surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             HStack {
-                Text(isEN ? "By Tool (\(summary.perSourceTotals.count))" : "分来源小计（\(summary.perSourceTotals.count) 工具）")
+                Text(isEN ? "By Tool (\(rows.count))" : "分来源小计（\(rows.count) 工具）")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(muted)
                 Spacer()
@@ -772,17 +993,18 @@ private struct GitHubCardStatsPreviewTile: View {
                 }
             }
 
-            VStack(spacing: summary.perSourceTotals.count <= 3 ? 7 : 4) {
-                ForEach(summary.perSourceTotals) { item in
-                    let dot = Color(hex: isLight ? item.source.accentHexLight : item.source.accentHexDark)
+            VStack(spacing: rows.count <= 3 ? 7 : 4) {
+                ForEach(rows) { item in
+                    let dot = Color(hex: item.colorHex)
                     let ratio = item.tokens > 0 ? max(0.03, Double(item.tokens) / Double(maxSrc)) : 0
                     HStack(spacing: 6) {
                         Circle().fill(dot).frame(width: 5, height: 5)
-                        Text(item.source.displayName)
+                        Text(item.name)
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(primary)
-                            .frame(width: 68, alignment: .leading)
+                            .frame(width: 106, alignment: .leading)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(track)
@@ -807,7 +1029,7 @@ private struct GitHubCardStatsPreviewTile: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity)
-        .frame(height: 222)
+        .frame(height: 222 + extraHeight)
         .background(bg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(border, lineWidth: 1))
     }
@@ -915,7 +1137,7 @@ private struct GitHubCardDailyPreviewTile: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity)
-        .frame(height: 222)
+        .frame(height: 222 + CGFloat(max(0, summary.perSourceTotals.count + summary.customSourceTotals.count - 5)) * 16)
         .background(bg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(border, lineWidth: 1))
     }

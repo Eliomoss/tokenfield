@@ -2,6 +2,18 @@ import XCTest
 @testable import TokenfieldCore
 
 final class CodexTelemetryTests: XCTestCase {
+    func testExhaustedWindowSurvivesAbsentResetInSessionLog() throws {
+        var log = CodexTelemetryAccumulator(fileID: "fixture")
+        log.consume(line: event("event_msg", #"{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":10,"window_minutes":300,"resets_at":2000000060},"secondary":{"used_percent":100,"window_minutes":10080}}}"#))
+        let quota = try XCTUnwrap(log.snapshot().quota)
+        let weekly = try XCTUnwrap(quota.secondary)
+        XCTAssertEqual(weekly.usedPercent, 100)
+        XCTAssertNil(weekly.resetsAt)
+        let decision = QuotaUsabilityResolver.resolve(CodexWorkspaceQuota(report: quota, now: now).usabilityReadings(at: now), at: now)
+        XCTAssertEqual(decision.exhausted, [.weekly])
+        XCTAssertTrue(decision.resets.isEmpty)
+    }
+
     func testReplayedTurnStartCannotForgetResolvedWaitOrReopenKnownCompletedTurn() {
         for start in [#"{"type":"task_started"}"#, #"{"type":"task_started","turn_id":"one"}"#] {
             var log = CodexTelemetryAccumulator(fileID: "fixture")

@@ -13,6 +13,7 @@ enum CodexQuotaTrendRange: String, CaseIterable, Hashable {
 }
 
 struct CodexQuotaTrendChart: View {
+    @Environment(\.isPageActive) private var isPageActive
     let observations: [CodexQuotaObservation]
     let revision: Int
     let scopeID: String
@@ -48,6 +49,7 @@ struct CodexQuotaTrendChart: View {
     }
 
     var body: some View {
+        let query = query
         Group {
             if let projection, projection.scope == query.scope {
                 if let latest = projection.cycles.first?.points.last {
@@ -77,7 +79,8 @@ struct CodexQuotaTrendChart: View {
                 ProgressView("正在读取额度周期…").frame(maxWidth: .infinity, minHeight: singleCycle ? 44 : 140)
             }
         }
-        .task(id: query) {
+        .task(id: isPageActive ? query : nil) {
+            guard isPageActive else { return }
             let scope = query.scope
             let points = observations
             let end = now

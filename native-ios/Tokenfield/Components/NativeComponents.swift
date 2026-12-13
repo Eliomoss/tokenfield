@@ -135,6 +135,7 @@ struct NativeSurfaceStyle: ViewModifier {
     let kind: Kind
     let minimumRadius: CGFloat
     let inset: CGFloat
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var resolvedRadii = NativeSurfaceRadii()
@@ -179,11 +180,45 @@ struct NativeSurfaceStyle: ViewModifier {
 
     private func fallback(_ content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: minimumRadius, style: .continuous)
-        return content
-            .environment(\.nativeActionCornerRadius, max(0, minimumRadius - inset))
-            .containerShape(shape)
-            .background { background(in: shape) }
-            .overlay { if kind == .content { shape.strokeBorder(outline, lineWidth: 1) } }
+        #if os(macOS)
+        if kind == .content {
+            let fill: Color = reduceTransparency
+                ? Color.nativeCardBackground
+                : (scheme == .dark ? Color.white.opacity(0.068) : Color.white.opacity(0.84))
+            return AnyView(
+                content
+                    .environment(\.nativeActionCornerRadius, max(0, minimumRadius - inset))
+                    .containerShape(shape)
+                    .background(fill, in: shape)
+                    .overlay {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(scheme == .dark ? 0.16 : 0.88),
+                                    Color.primary.opacity(contrast == .increased ? 0.24 : (scheme == .dark ? 0.08 : 0.085))
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: contrast == .increased ? 1.2 : 0.85
+                        )
+                        .allowsHitTesting(false)
+                    }
+                    .shadow(
+                        color: Color.black.opacity(scheme == .dark ? 0.22 : 0.042),
+                        radius: 10,
+                        y: 3
+                    )
+            )
+        }
+        #endif
+        return AnyView(
+            content
+                .environment(\.nativeActionCornerRadius, max(0, minimumRadius - inset))
+                .containerShape(shape)
+                .background { background(in: shape) }
+                .overlay { if kind == .content { shape.strokeBorder(outline, lineWidth: 1) } }
+        )
     }
 
     @ViewBuilder private func background<S: Shape>(in shape: S) -> some View {
@@ -281,7 +316,24 @@ private struct NativeActionPresentation: ViewModifier {
             }
         } else { contentAction(content) }
         #else
-        contentAction(content)
+        if #available(macOS 26, *) {
+            if prominent {
+                content
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.regular)
+                    .font(.subheadline.weight(.medium))
+                    .tint(tint)
+            } else {
+                content
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.regular)
+                    .font(.subheadline.weight(.medium))
+            }
+        } else {
+            contentAction(content)
+        }
         #endif
     }
 

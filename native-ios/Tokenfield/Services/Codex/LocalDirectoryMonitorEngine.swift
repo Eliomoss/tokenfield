@@ -113,7 +113,7 @@ final class LocalDirectoryMonitorEngine<Snapshot: Sendable, Reader: AnyObject & 
         let panel = NSOpenPanel()
         panel.title = config.panelTitle
         panel.message = config.panelMessage
-        panel.prompt = "连接此目录"
+        panel.prompt = AppLocalization.tr("连接此目录")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
@@ -144,15 +144,16 @@ final class LocalDirectoryMonitorEngine<Snapshot: Sendable, Reader: AnyObject & 
             let next = try await config.refreshReader(reader)
             guard ticket == generation else { return }
             snapshot = next
-            refreshIssue = nil
+            if refreshIssue != nil { refreshIssue = nil }
             isRefreshing = false
             await updateWatchTargets()
         } catch {
             guard ticket == generation else { return }
-            snapshot = nil
+            if snapshot != nil { snapshot = nil }
             isRefreshing = false
             if !(error is CancellationError) {
-                refreshIssue = "\(config.refreshIssuePrefix)\n\(error.localizedDescription)"
+                let issue = "\(config.refreshIssuePrefix)\n\(error.localizedDescription)"
+                if refreshIssue != issue { refreshIssue = issue }
             }
         }
         if pendingEventRefresh, ticket == generation {

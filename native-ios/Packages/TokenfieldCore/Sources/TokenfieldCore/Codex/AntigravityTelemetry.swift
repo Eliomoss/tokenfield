@@ -1,12 +1,74 @@
 import Foundation
 import SQLite3
 
-public enum DevTaskSource: String, Codable, Hashable, CaseIterable, Sendable {
+public enum DevTaskSource: RawRepresentable, Codable, Hashable, CaseIterable, Sendable {
     case antigravity
     case codex
     case claudeCode
     case geminiCLI
     case cursor
+    case thirdParty(id: String, name: String)
+
+    /// Sources bundled with Tokenfield. Third-party sources are discovered from the selected report folder.
+    public static let allCases: [Self] = [.antigravity, .codex, .claudeCode, .geminiCLI, .cursor]
+
+    public var rawValue: String {
+        switch self {
+        case .antigravity: return "antigravity"
+        case .codex: return "codex"
+        case .claudeCode: return "claudeCode"
+        case .geminiCLI: return "geminiCLI"
+        case .cursor: return "cursor"
+        case .thirdParty(let id, _): return "external/\(id)"
+        }
+    }
+
+    public init?(rawValue: String) {
+        if let source = Self.allCases.first(where: { $0.rawValue == rawValue }) {
+            self = source
+        } else if rawValue.hasPrefix("external/") {
+            let id = String(rawValue.dropFirst("external/".count))
+            guard AgentBridgeReport.isAgentID(id) else { return nil }
+            self = .thirdParty(id: id, name: id)
+        } else {
+            return nil
+        }
+    }
+
+    private struct ThirdPartyIdentity: Codable {
+        let id: String
+        let name: String
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let raw = try? container.decode(String.self), let source = Self(rawValue: raw) {
+            self = source
+            return
+        }
+        let identity = try container.decode(ThirdPartyIdentity.self)
+        guard AgentBridgeReport.isAgentID(identity.id) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid agent identifier")
+        }
+        self = .thirdParty(id: identity.id, name: identity.name)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        if case .thirdParty(let id, let name) = self {
+            try container.encode(ThirdPartyIdentity(id: id, name: name))
+        } else {
+            try container.encode(rawValue)
+        }
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.rawValue == rhs.rawValue }
+    public func hash(into hasher: inout Hasher) { hasher.combine(rawValue) }
+
+    public var isThirdParty: Bool {
+        if case .thirdParty = self { return true }
+        return false
+    }
 
     public var displayName: String {
         switch self {
@@ -15,6 +77,7 @@ public enum DevTaskSource: String, Codable, Hashable, CaseIterable, Sendable {
         case .claudeCode: return "Claude Code"
         case .geminiCLI: return "Gemini CLI"
         case .cursor: return "Cursor"
+        case .thirdParty(_, let name): return name
         }
     }
 
@@ -25,6 +88,7 @@ public enum DevTaskSource: String, Codable, Hashable, CaseIterable, Sendable {
         case .claudeCode: return "chevron.left.forwardslash.chevron.right"
         case .geminiCLI: return "command"
         case .cursor: return "cursorarrow.rays"
+        case .thirdParty: return "puzzlepiece.extension"
         }
     }
 }
@@ -220,6 +284,10 @@ public struct AntigravityQuotaBridgeSnapshot: Codable, Equatable, Sendable {
         fiveHour != nil || weekly != nil
     }
 
+    public var quotaObservedAt: Date? {
+        [fiveHour?.observedAt, weekly?.observedAt].compactMap { $0 }.max()
+    }
+
     public var hasAnyUsage: Bool {
         hasQuotaPercentages
             || (currentSession?.effectiveTotalTokens ?? 0) > 0
@@ -247,25 +315,40 @@ public struct AntigravityQuotaBridgeSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+public struct AntigravityAccountQuotaSnapshot: Decodable, Equatable, Sendable {
+    public struct Pool: Decodable, Equatable, Identifiable, Sendable {
+        public let id: String
+        public let fiveHour: AntigravityQuotaWindow?
+        public let weekly: AntigravityQuotaWindow?
+    }
+
+    let schemaVersion: Int
+    public let updatedAt: Date
+    public let pools: [Pool]
+}
+
 public struct AntigravityMonitorSnapshot: Equatable, Sendable {
     public let sessions: [AntigravitySessionSnapshot]
     public let scannedAt: Date
     public let warnings: Int
     public let quotaBridge: AntigravityQuotaBridgeSnapshot?
     public let dailyTokenUsage: [AntigravityDailyTokenUsage]
+    public let accountQuota: AntigravityAccountQuotaSnapshot?
 
     public init(
         sessions: [AntigravitySessionSnapshot],
         scannedAt: Date,
         warnings: Int,
         quotaBridge: AntigravityQuotaBridgeSnapshot? = nil,
-        dailyTokenUsage: [AntigravityDailyTokenUsage] = []
+        dailyTokenUsage: [AntigravityDailyTokenUsage] = [],
+        accountQuota: AntigravityAccountQuotaSnapshot? = nil
     ) {
         self.sessions = sessions
         self.scannedAt = scannedAt
         self.warnings = warnings
         self.quotaBridge = quotaBridge
         self.dailyTokenUsage = dailyTokenUsage
+        self.accountQuota = accountQuota
     }
 }
 
@@ -314,10 +397,10 @@ public actor AntigravityLogReader: AgentTelemetryProvider {
         let summary: TranscriptSummary
     }
 
-    private struct BridgeCacheEntry {
+    private struct PluginCacheEntry<Value: Decodable> {
         let size: UInt64
         let modified: Date?
-        let snapshot: AntigravityQuotaBridgeSnapshot
+        let value: Value
     }
 
     private struct DailyTokenAccum {
@@ -345,7 +428,16 @@ public actor AntigravityLogReader: AgentTelemetryProvider {
     private var cachedDBRows: [DBRow] = []
     private var transcriptCache: [String: TranscriptCacheEntry] = [:]
     private var tokenUsageCache: [String: TokenUsageCacheEntry] = [:]
-    private var bridgeCache: BridgeCacheEntry?
+    private var bridgeCache: PluginCacheEntry<AntigravityQuotaBridgeSnapshot>?
+    private var accountQuotaCache: PluginCacheEntry<AntigravityAccountQuotaSnapshot>?
+
+    private var pluginDirectory: URL {
+        root.appendingPathComponent("plugin_data", isDirectory: true)
+            .appendingPathComponent("tokenfield-quota", isDirectory: true)
+    }
+
+    private var bridgeFile: URL { pluginDirectory.appendingPathComponent("quota-bridge.json") }
+    private var accountQuotaFile: URL { pluginDirectory.appendingPathComponent("account-quota.json") }
 
     public init(rootURL: URL) {
         self.root = rootURL.standardizedFileURL.resolvingSymlinksInPath()
@@ -362,11 +454,7 @@ public actor AntigravityLogReader: AgentTelemetryProvider {
         let dbURL = root.appendingPathComponent("conversation_summaries.db")
         let walURL = URL(fileURLWithPath: dbURL.path + "-wal")
         let brainURL = root.appendingPathComponent("brain", isDirectory: true)
-        let pluginBridgeDir = root
-            .appendingPathComponent("plugin_data", isDirectory: true)
-            .appendingPathComponent("tokenfield-quota", isDirectory: true)
-        let pluginBridgeFile = pluginBridgeDir.appendingPathComponent("quota-bridge.json")
-        for url in [dbURL, walURL, brainURL, pluginBridgeDir, pluginBridgeFile] where manager.fileExists(atPath: url.path) && !isLink(url) && allowed(url) {
+        for url in [dbURL, walURL, brainURL, pluginDirectory, bridgeFile, accountQuotaFile] where manager.fileExists(atPath: url.path) && !isLink(url) && allowed(url) {
             targets.append(url)
         }
         var isBrainDir: ObjCBool = false
@@ -408,7 +496,9 @@ public actor AntigravityLogReader: AgentTelemetryProvider {
         let hasBrain = manager.fileExists(atPath: brainURL.path, isDirectory: &isBrainDir)
             && isBrainDir.boolValue && !isLink(brainURL) && allowed(brainURL)
 
-        guard hasDB || hasBrain else { throw AntigravityLogIssue.missingData }
+        let accountQuota = readAccountQuota(at: now)
+        let quotaBridge = readQuotaBridge(accountQuota: accountQuota, at: now)
+        guard hasDB || hasBrain || quotaBridge != nil || accountQuota != nil else { throw AntigravityLogIssue.missingData }
 
         var warnings = 0
         var rowsByID: [String: DBRow] = [:]
@@ -537,11 +627,6 @@ public actor AntigravityLogReader: AgentTelemetryProvider {
         sessions.sort { ($0.lastActivityAt ?? .distantPast) > ($1.lastActivityAt ?? .distantPast) }
         if sessions.count > 30 { sessions = Array(sessions.prefix(30)) }
 
-        let bridgeFile = root
-            .appendingPathComponent("plugin_data", isDirectory: true)
-            .appendingPathComponent("tokenfield-quota", isDirectory: true)
-            .appendingPathComponent("quota-bridge.json")
-        let quotaBridge = readQuotaBridgeCached(at: bridgeFile)
         let dailyTokenUsage = try scanAllTranscriptDailyTokens(brainIDs: brainIDs)
 
         return AntigravityMonitorSnapshot(
@@ -549,7 +634,8 @@ public actor AntigravityLogReader: AgentTelemetryProvider {
             scannedAt: now,
             warnings: warnings,
             quotaBridge: quotaBridge,
-            dailyTokenUsage: dailyTokenUsage
+            dailyTokenUsage: dailyTokenUsage,
+            accountQuota: accountQuota
         )
     }
 
@@ -690,20 +776,53 @@ public actor AntigravityLogReader: AgentTelemetryProvider {
         return 0
     }
 
-    private func readQuotaBridgeCached(at url: URL) -> AntigravityQuotaBridgeSnapshot? {
+    private func readAccountQuota(at now: Date) -> AntigravityAccountQuotaSnapshot? {
+        guard let quota = readPluginFile(at: accountQuotaFile, cache: &accountQuotaCache),
+              quota.schemaVersion == 1, quota.updatedAt <= now.addingTimeInterval(30), !quota.pools.isEmpty else {
+            return nil
+        }
+        return quota
+    }
+
+    private func readQuotaBridge(accountQuota: AntigravityAccountQuotaSnapshot?, at now: Date) -> AntigravityQuotaBridgeSnapshot? {
+        let usage = readPluginFile(at: bridgeFile, cache: &bridgeCache)
+        let model = (usage?.activeModel ?? usage?.poolName ?? "").lowercased()
+        let poolID = model.contains("claude") || model.contains("gpt") || model == "3p" ? "3p" : "gemini"
+        guard let pool = accountQuota?.pools.first(where: { $0.id == poolID }),
+              pool.fiveHour?.isCurrent(at: now) == true || pool.weekly?.isCurrent(at: now) == true else {
+            return usage
+        }
+        return AntigravityQuotaBridgeSnapshot(
+            pluginVersion: usage?.pluginVersion,
+            source: "plugin+official-quota",
+            updatedAt: usage?.updatedAt,
+            hookEvent: usage?.hookEvent,
+            activeModel: usage?.activeModel,
+            poolName: poolID == "3p" ? "claude" : poolID,
+            fiveHour: pool.fiveHour,
+            weekly: pool.weekly,
+            currentSession: usage?.currentSession,
+            window5hUsage: usage?.window5hUsage,
+            todayUsage: usage?.todayUsage,
+            window7dUsage: usage?.window7dUsage,
+            dailyUsage: usage?.dailyUsage
+        )
+    }
+
+    private func readPluginFile<Value: Decodable>(at url: URL, cache: inout PluginCacheEntry<Value>?) -> Value? {
         let manager = FileManager.default
         guard manager.fileExists(atPath: url.path), !isLink(url), allowed(url),
               let attrs = try? manager.attributesOfItem(atPath: url.path),
               let size = (attrs[.size] as? NSNumber)?.uint64Value,
               size > 0, size <= maxBridgeSize else {
-            bridgeCache = nil
+            cache = nil
             return nil
         }
         let mod = attrs[.modificationDate] as? Date
-        if let cached = bridgeCache, cached.size == size, cached.modified == mod {
-            return cached.snapshot
+        if let cache, cache.size == size, cache.modified == mod {
+            return cache.value
         }
-        guard let data = try? Data(contentsOf: url) else { return bridgeCache?.snapshot }
+        guard let data = try? Data(contentsOf: url) else { return cache?.value }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
@@ -711,10 +830,10 @@ public actor AntigravityLogReader: AgentTelemetryProvider {
             if let date = Self.parseTimestamp(raw) { return date }
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date: \(raw)")
         }
-        guard let parsed = try? decoder.decode(AntigravityQuotaBridgeSnapshot.self, from: data) else {
-            return bridgeCache?.snapshot
+        guard let parsed = try? decoder.decode(Value.self, from: data) else {
+            return cache?.value
         }
-        bridgeCache = BridgeCacheEntry(size: size, modified: mod, snapshot: parsed)
+        cache = PluginCacheEntry(size: size, modified: mod, value: parsed)
         return parsed
     }
 
@@ -1102,13 +1221,16 @@ public struct DevLiveProgressSnapshot: Equatable, Sendable {
     public let claudeCodeActiveCount: Int
     public let geminiCLIActiveCount: Int
     public let cursorActiveCount: Int
+    private let thirdPartyActiveCount: Int
+    public let activeTaskState: CodexStatusSummary.ActiveTaskState?
     public let latestActivityKind: CodexActivity.Kind?
     public let latestActivityModule: String?
     public let latestActivityDetail: String?
     public let lastActivityAt: Date?
 
-    public var activeTaskState: CodexStatusSummary.ActiveTaskState? { statusSummary.activeTaskState }
-    public var totalActiveCount: Int { codexActiveCount + antigravityActiveCount + claudeCodeActiveCount + geminiCLIActiveCount + cursorActiveCount }
+    public var totalActiveCount: Int {
+        codexActiveCount + antigravityActiveCount + claudeCodeActiveCount + geminiCLIActiveCount + cursorActiveCount + thirdPartyActiveCount
+    }
     public var isActive: Bool { activeTaskState != nil }
 
     public var sourceHeadline: String {
@@ -1148,6 +1270,7 @@ public struct DevLiveProgressSnapshot: Equatable, Sendable {
         geminiCLIConnected: Bool = false,
         cursorSnapshot: ExternalAgentMonitorSnapshot? = nil,
         cursorConnected: Bool = false,
+        thirdPartySessions: [ExternalAgentSessionSnapshot] = [],
         accountUsage: SharedUsageSummary = .init(),
         now: Date
     ) -> DevLiveProgressSnapshot {
@@ -1180,6 +1303,10 @@ public struct DevLiveProgressSnapshot: Equatable, Sendable {
         let cursorActive = cursorSessions.filter {
             [.running, .waitingForApproval, .waitingForInput].contains($0.phase(at: now))
         }
+        let thirdPartyActive = thirdPartySessions.filter {
+            ($0.lastActivityAt ?? .distantPast) <= now.addingTimeInterval(30) &&
+                [.running, .waitingForApproval, .waitingForInput].contains($0.phase(at: now))
+        }
 
         var sources: [DevTaskSource] = []
         if !agyActive.isEmpty { sources.append(.antigravity) }
@@ -1187,13 +1314,18 @@ public struct DevLiveProgressSnapshot: Equatable, Sendable {
         if !claudeActive.isEmpty { sources.append(.claudeCode) }
         if !geminiActive.isEmpty { sources.append(.geminiCLI) }
         if !cursorActive.isEmpty { sources.append(.cursor) }
+        var thirdPartySources = Set<DevTaskSource>()
+        for session in thirdPartyActive where thirdPartySources.insert(session.source).inserted {
+            sources.append(session.source)
+        }
 
         let codexLatestActivity = codexActive.compactMap { $0.activities.last }.max { $0.timestamp < $1.timestamp }
         let agyLatestActivity = agyActive.compactMap { $0.activities.last }.max { $0.timestamp < $1.timestamp }
         let claudeLatestActivity = claudeActive.compactMap { $0.activities.last }.max { $0.timestamp < $1.timestamp }
         let geminiLatestActivity = geminiActive.compactMap { $0.activities.last }.max { $0.timestamp < $1.timestamp }
         let cursorLatestActivity = cursorActive.compactMap { $0.activities.last }.max { $0.timestamp < $1.timestamp }
-        let latestActivity = [codexLatestActivity, agyLatestActivity, claudeLatestActivity, geminiLatestActivity, cursorLatestActivity]
+        let thirdPartyLatestActivity = thirdPartyActive.compactMap { $0.activities.last }.max { $0.timestamp < $1.timestamp }
+        let latestActivity = [codexLatestActivity, agyLatestActivity, claudeLatestActivity, geminiLatestActivity, cursorLatestActivity, thirdPartyLatestActivity]
             .compactMap { $0 }
             .max { $0.timestamp < $1.timestamp }
         let lastAt = (
@@ -1202,6 +1334,7 @@ public struct DevLiveProgressSnapshot: Equatable, Sendable {
             + claudeActive.compactMap(\.lastActivityAt)
             + geminiActive.compactMap(\.lastActivityAt)
             + cursorActive.compactMap(\.lastActivityAt)
+            + thirdPartyActive.compactMap(\.lastActivityAt)
         ).max()
 
         let summary = CodexStatusSummary.make(
@@ -1218,6 +1351,22 @@ public struct DevLiveProgressSnapshot: Equatable, Sendable {
             cursorConnected: cursorConnected,
             now: now
         )
+        let activeTaskState: CodexStatusSummary.ActiveTaskState?
+        if thirdPartyActive.isEmpty {
+            activeTaskState = summary.activeTaskState
+        } else {
+            let builtIn = summary.activeTaskState
+            let phases = thirdPartyActive.map { $0.phase(at: now) }
+            let phase: CodexStatusSummary.ActiveTaskState.Phase
+            if builtIn?.phase == .waitingForApproval || phases.contains(.waitingForApproval) {
+                phase = .waitingForApproval
+            } else if builtIn?.phase == .waitingForInput || phases.contains(.waitingForInput) {
+                phase = .waitingForInput
+            } else {
+                phase = .running
+            }
+            activeTaskState = .init(phase: phase, taskCount: (builtIn?.taskCount ?? 0) + thirdPartyActive.count)
+        }
 
         return DevLiveProgressSnapshot(
             statusSummary: summary,
@@ -1227,6 +1376,8 @@ public struct DevLiveProgressSnapshot: Equatable, Sendable {
             claudeCodeActiveCount: claudeActive.count,
             geminiCLIActiveCount: geminiActive.count,
             cursorActiveCount: cursorActive.count,
+            thirdPartyActiveCount: thirdPartyActive.count,
+            activeTaskState: activeTaskState,
             latestActivityKind: latestActivity?.kind,
             latestActivityModule: latestActivity?.module,
             latestActivityDetail: latestActivity?.detail,

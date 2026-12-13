@@ -229,6 +229,19 @@ public struct SharedUsageSummary: Codable, Equatable, Sendable {
         public let id: String
         public let title: String
         public let at: Date
+        public var isRecovery = false
+    }
+
+    public func reportedCodexQuota(at now: Date) -> QuotaUsabilityResolver.Resolution {
+        let readings = QuotaUsabilityResolver.Readings(fiveHour: codex?.usabilityReading, weekly: codexWeekly?.usabilityReading)
+        let fresh = readings.fresh(at: now, maximumAge: 900)
+        // An exhausted window stays blocking until a new reading replaces it, including after its ETA.
+        func keepBlocked(_ reading: QuotaUsabilityResolver.Reading?) -> QuotaUsabilityResolver.Reading? {
+            guard let reading, reading.remaining == 0, reading.observedAt <= now else { return nil }
+            return .init(remaining: 0, resetsAt: nil, observedAt: reading.observedAt)
+        }
+        return QuotaUsabilityResolver.resolve(.init(fiveHour: fresh.fiveHour ?? keepBlocked(readings.fiveHour),
+                                                     weekly: fresh.weekly ?? keepBlocked(readings.weekly)), at: now)
     }
 
     public func reportedResets(at now: Date) -> [Reset] {
@@ -237,21 +250,10 @@ public struct SharedUsageSummary: Codable, Equatable, Sendable {
                   let date, date > now, date.timeIntervalSince(now) <= horizon else { return nil }
             return .init(id: id, title: title, at: date)
         }
-        let fiveReset = codex.flatMap { reset("codex-five-hour", "Codex 5 小时", $0.resetsAt, $0.observedAt, horizon: 6.0 * 3600) }
-        let weekReset = codexWeekly.flatMap { reset("codex-weekly", "Codex 7 天", $0.resetsAt, $0.observedAt, horizon: 8.0 * 86_400) }
-        let fiveBlocked = fiveReset != nil && (codex?.remaining ?? 100) <= 0
-        let weekBlocked = weekReset != nil && (codexWeekly?.remaining ?? 100) <= 0
-
-        var results: [Reset] = []
-        if fiveBlocked || weekBlocked {
-            // Only notify when the agent actually becomes usable again (all exhausted windows reset).
-            let blocking: [Reset] = [fiveBlocked ? fiveReset : nil, weekBlocked ? weekReset : nil].compactMap { $0 }
-            if let usable = blocking.max(by: { $0.at < $1.at }) {
-                results.append(usable)
-            }
-        } else {
-            if let fiveReset { results.append(fiveReset) }
-            if let weekReset { results.append(weekReset) }
+        var results: [Reset] = reportedCodexQuota(at: now).resets.map { item in
+            let weekly = item.window == .weekly
+            return .init(id: weekly ? "codex-weekly" : "codex-five-hour", title: weekly ? "Codex 7 天" : "Codex 5 小时",
+                         at: item.at, isRecovery: item.isRecovery)
         }
         if let gateway {
             for (group, name) in [("deepseek", "DeepSeek"), ("claude", "Claude")] {

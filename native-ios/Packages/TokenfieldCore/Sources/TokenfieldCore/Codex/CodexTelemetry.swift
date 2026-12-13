@@ -54,10 +54,11 @@ public struct CodexTokens: Codable, Equatable, Sendable {
 public struct CodexQuotaWindow: Codable, Equatable, Sendable {
     public let usedPercent: Double
     public let durationMinutes: Int
-    public let resetsAt: Date
+    public let resetsAt: Date?
 
     public func remainingPercent(at now: Date) -> Double? {
-        now < resetsAt ? max(0, 100 - usedPercent) : nil
+        guard let resetsAt, now < resetsAt else { return nil }
+        return max(0, 100 - usedPercent)
     }
 }
 
@@ -378,8 +379,11 @@ public struct CodexTelemetryAccumulator: Sendable {
     private static func window(_ value: Any?) -> CodexQuotaWindow? {
         guard let data = value as? [String: Any], let percent = data["used_percent"] as? NSNumber,
               CFGetTypeID(percent) != CFBooleanGetTypeID(), percent.doubleValue.isFinite,
-              (0...100).contains(percent.doubleValue), let minutes = count(data["window_minutes"]), minutes > 0, minutes <= 525_600,
-              let reset = data["resets_at"] as? NSNumber, reset.doubleValue.isFinite, reset.doubleValue > 0 else { return nil }
-        return CodexQuotaWindow(usedPercent: percent.doubleValue, durationMinutes: Int(minutes), resetsAt: Date(timeIntervalSince1970: reset.doubleValue))
+              (0...100).contains(percent.doubleValue), let minutes = count(data["window_minutes"]), minutes > 0, minutes <= 525_600 else { return nil }
+        let date = (data["resets_at"] as? NSNumber).flatMap { value -> Date? in
+            guard CFGetTypeID(value) != CFBooleanGetTypeID(), value.doubleValue.isFinite, value.doubleValue > 0 else { return nil }
+            return Date(timeIntervalSince1970: value.doubleValue)
+        }
+        return CodexQuotaWindow(usedPercent: percent.doubleValue, durationMinutes: Int(minutes), resetsAt: date)
     }
 }

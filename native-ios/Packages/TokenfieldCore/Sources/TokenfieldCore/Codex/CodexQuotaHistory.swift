@@ -52,9 +52,9 @@ public enum CodexQuotaHistoryPolicy {
               reportAfter.map({ quota.reportedAt > $0 }) ?? true else { return [] }
         return [(CodexQuotaWindowKind.primary, quota.primary), (.secondary, quota.secondary)].compactMap { kind, window in
             guard let window, window.usedPercent.isFinite, (0...100).contains(window.usedPercent),
-                  window.resetsAt > now else { return nil }
+                  let reset = window.resetsAt, reset > now else { return nil }
             let point = CodexQuotaObservation(scopeID: scopeID, kind: kind, reportedAt: quota.reportedAt,
-                remainingPercent: 100 - window.usedPercent, durationMinutes: window.durationMinutes, resetsAt: window.resetsAt)
+                remainingPercent: 100 - window.usedPercent, durationMinutes: window.durationMinutes, resetsAt: reset)
             return point.isStructurallyValid ? point : nil
         }
     }

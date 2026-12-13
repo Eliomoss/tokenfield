@@ -11,11 +11,13 @@ final class CodexQuotaResetReminderStore {
         var reportAfter: Date?
         var newestReport: Date?
         var confirmedSchedule: [CodexQuotaNotificationRequest]?
+        var schedulePolicy: Int?
     }
 
     private struct Context: Equatable {
         var sourceID: String?
         var quota: CodexQuotaSnapshot?
+        var accountUsage = SharedUsageSummary()
         var healthy = false
         var disconnected = false
     }
@@ -23,7 +25,9 @@ final class CodexQuotaResetReminderStore {
     private static let preferenceKey = "codex.quota-reset-reminders.v1"
     private static let prefix = CodexQuotaNotificationRequest.resetPrefix
 
-    private(set) var permission = CodexQuotaNotificationPermission.notDetermined
+    private(set) var permission = CodexQuotaNotificationPermission.notDetermined {
+        didSet { if oldValue != permission { onCoverageChange?() } }
+    }
     private(set) var isRequestingPermission = false
     private(set) var scheduledDates: [Date] = []
     private(set) var lastIssue: String?
@@ -36,9 +40,11 @@ final class CodexQuotaResetReminderStore {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var workFinished = true
     @ObservationIgnored private var permissionRequest: UUID?
+    @ObservationIgnored var onCoverageChange: (() -> Void)?
 
     var isEnabled: Bool { preferences.enabled }
     var isConnected: Bool { context.healthy && context.sourceID != nil && !context.disconnected }
+    var ownsLiveResetSchedule: Bool { isEnabled && isConnected && !needsSourceConfirmation && permission == .allowed }
     var needsSourceConfirmation: Bool {
         isEnabled && context.sourceID.map { $0 != preferences.sourceID } == true
     }
@@ -52,9 +58,11 @@ final class CodexQuotaResetReminderStore {
             .flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences()
     }
 
-    func updateContext(quota: CodexQuotaSnapshot?, directory: URL?, healthy: Bool, disconnected: Bool) {
+    func updateContext(quota: CodexQuotaSnapshot?, directory: URL?, healthy: Bool, disconnected: Bool,
+                       accountUsage: SharedUsageSummary = .init()) {
         let source = directory.flatMap { $0.isFileURL ? CodexQuotaAlertStore.sourceID(for: $0) : nil }
-        let next = Context(sourceID: source, quota: healthy ? quota : nil, healthy: healthy, disconnected: disconnected)
+        let next = Context(sourceID: source, quota: healthy ? quota : nil,
+                           accountUsage: healthy ? accountUsage : .init(), healthy: healthy, disconnected: disconnected)
         guard context != next else { return }
         if disconnected && !context.disconnected && preferences.sourceID != nil {
             preferences.reportAfter = now()
@@ -168,14 +176,26 @@ final class CodexQuotaResetReminderStore {
         var pending = await transport.pendingResetReminders()
         guard !Task.isCancelled else { return }
         let current = now()
+        if preferences.schedulePolicy != 2 {
+            preferences.schedulePolicy = 2
+            preferences.confirmedSchedule = nil
+            preferences.newestReport = nil
+            savePreferences()
+            await transport.cancelPending(prefix: Self.prefix)
+            guard !Task.isCancelled else { return }
+            pending = [:]
+        }
         scheduledDates = pending.values.filter { $0 > current }.sorted()
         guard isConnected, context.sourceID == preferences.sourceID else { return }
-        if let quota = context.quota, quota.reportedAt <= current, !quota.isStale(at: current),
-           preferences.reportAfter.map({ quota.reportedAt > $0 }) ?? true,
-           preferences.newestReport.map({ quota.reportedAt >= $0 }) ?? true {
-            let fresh = Self.requests(for: quota, now: current)
-            if preferences.newestReport != quota.reportedAt || preferences.confirmedSchedule != fresh {
-                preferences.newestReport = quota.reportedAt
+        let quota = CodexWorkspaceQuota(report: context.quota, accountUsage: context.accountUsage, now: current)
+        let readings = quota.usabilityReadings(at: current)
+        let lastReport = [quota.fiveHour?.observedAt, quota.weekly?.observedAt].compactMap { $0 }.max()
+        if let lastReport, current.timeIntervalSince(lastReport) <= 300,
+           preferences.reportAfter.map({ lastReport > $0 }) ?? true,
+           preferences.newestReport.map({ lastReport >= $0 }) ?? true {
+            let fresh = Self.requests(for: readings, now: current)
+            if preferences.newestReport != lastReport || preferences.confirmedSchedule != fresh {
+                preferences.newestReport = lastReport
                 preferences.confirmedSchedule = fresh
                 savePreferences()
             }
@@ -211,46 +231,21 @@ final class CodexQuotaResetReminderStore {
         scheduledDates = pending.values.filter { $0 > now() }.sorted()
     }
 
-    private static func requests(for quota: CodexQuotaSnapshot, now: Date) -> [CodexQuotaNotificationRequest] {
-        struct Candidate {
-            let label: String
-            let date: Date
-            let exhausted: Bool
+    private static func requests(for readings: QuotaUsabilityResolver.Readings, now: Date) -> [CodexQuotaNotificationRequest] {
+        let decision = QuotaUsabilityResolver.resolve(readings, at: now)
+        func rounded(_ date: Date) -> Date {
+            Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.up))
         }
-        let rawWindows: [(String, CodexQuotaWindow?)] = [("主要", quota.primary), ("第二", quota.secondary)]
-        let valid: [Candidate] = rawWindows.compactMap { label, window in
-            guard let window, window.resetsAt > now,
-                  window.resetsAt.timeIntervalSince(now) <= 366 * 86_400 else { return nil }
-            let date = Date(timeIntervalSince1970: window.resetsAt.timeIntervalSince1970.rounded(.up))
-            let exhausted = window.usedPercent >= 100 || (window.remainingPercent(at: now) ?? 100) <= 0
-            return Candidate(label: label, date: date, exhausted: exhausted)
+        if let recovery = decision.recovery {
+            let date = rounded(recovery.at)
+            let id = "\(prefix)\(Int64(date.timeIntervalSince1970)).usable.\(recovery.window.rawValue)"
+            return [.init(identifier: id, title: "Codex 额度预计恢复可用",
+                          body: "受限窗口均已到预计重置时间。打开额度终端查看实时剩余额度。", deliveryDate: date)]
         }
 
-        // Only notify when the agent actually becomes usable again:
-        // If one or more windows are exhausted (0% remaining), suppress earlier resets
-        // of other windows and schedule ONLY the latest reset date among exhausted windows.
-        let blocking = valid.filter(\.exhausted)
-        if !blocking.isEmpty {
-            guard let usableDate = blocking.map(\.date).max() else { return [] }
-            let labels = blocking.filter { $0.date == usableDate }.map(\.label)
-            let suffix = labels.joined(separator: "-")
-            let id = "\(prefix)\(Int64(usableDate.timeIntervalSince1970)).usable.\(suffix)"
-            let body: String
-            if blocking.count >= 2 {
-                body = "受限额度窗口的预计重置时间均已到达，现可继续使用。实际可用额度以 Codex 的新上报为准。"
-            } else {
-                let windowText = labels.first == "第二" ? "周限额" : "5 小时额度"
-                body = "\(windowText)预计重置时间已到，现可继续使用。实际可用额度以 Codex 的新上报为准。"
-            }
-            return [.init(identifier: id, title: "Codex 额度预计恢复可用", body: body, deliveryDate: usableDate)]
-        }
-
-        var grouped: [Date: [String]] = [:]
-        for item in valid {
-            grouped[item.date, default: []].append(item.label)
-        }
-        return grouped.keys.sorted().compactMap { date in
-            guard let labels = grouped[date] else { return nil }
+        let grouped = Dictionary(grouping: decision.resets, by: { rounded($0.at) })
+        return grouped.keys.sorted().map { date in
+            let labels = grouped[date, default: []].map { $0.window == .fiveHour ? "主要" : "第二" }
             let windows = labels.count == 2 ? "两个额度窗口" : "\(labels[0])额度窗口"
             let id = "\(prefix)\(Int64(date.timeIntervalSince1970)).\(labels.joined(separator: "-"))"
             return .init(identifier: id, title: "Codex \(windows)预计重置",
@@ -261,6 +256,7 @@ final class CodexQuotaResetReminderStore {
 
     private func savePreferences() {
         if let data = try? JSONEncoder().encode(preferences) { defaults.set(data, forKey: Self.preferenceKey) }
+        onCoverageChange?()
     }
 }
 #endif

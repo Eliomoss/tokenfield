@@ -61,7 +61,10 @@ struct SettingsLinkRow: View {
                             .background(Color.primary.opacity(0.07), in: Capsule())
                     }
                 }
-                Text(LocalizedStringKey(subtitle)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(LocalizedStringKey(subtitle))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 6)
             Image(systemName: "chevron.right")

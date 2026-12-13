@@ -97,7 +97,8 @@ public enum Schedule {
         if hours < 24 { return "\(hours) 时 \(mins % 60) 分" }
         return "\(hours / 24) 天 \(hours % 24) 时"
     }
-    public static func reminders(backup: Backup, now: Date = Date(), calendar: Calendar = .current) -> [Reminder] {
+    public static func reminders(backup: Backup, now: Date = Date(), calendar: Calendar = .current,
+                                 excludingHourlyResetAccountIDs: Set<Int> = []) -> [Reminder] {
         let calendar = DateCodec.gregorianCalendar(calendar)
         guard now.timeIntervalSince1970.isFinite, backup.settings.remindHours.isFinite, backup.settings.remindHours >= 0,
               let horizon = calendar.date(byAdding: .day, value: 45, to: now) else { return [] }
@@ -114,6 +115,7 @@ public enum Schedule {
             guard event.notify, event.date > now, event.date <= horizon else { continue }
             if event.kind == .reset {
                 guard let account = backup.accounts.first(where: { $0.id == event.accountID }) else { continue }
+                if account.resetKind == .hours && excludingHourlyResetAccountIDs.contains(account.id) { continue }
                 var reset: Date? = event.date
                 for _ in 0..<12 {
                     guard let date = reset, date <= horizon else { break }
@@ -130,5 +132,14 @@ public enum Schedule {
             }
         }
         return Array(result.sorted { $0.at == $1.at ? $0.id < $1.id : $0.at < $1.at }.prefix(60))
+    }
+}
+
+public extension Account {
+    var localQuotaSource: DevTaskSource? {
+        if provider == "chatgpt" || name.localizedCaseInsensitiveContains("codex") { return .codex }
+        if provider == "gemini" || name.localizedCaseInsensitiveContains("antigravity") ||
+            name.localizedCaseInsensitiveContains("gemini") { return .antigravity }
+        return nil
     }
 }

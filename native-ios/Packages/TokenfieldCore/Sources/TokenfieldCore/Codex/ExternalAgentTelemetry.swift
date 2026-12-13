@@ -32,17 +32,36 @@ public struct ExternalAgentSessionSnapshot: Codable, Equatable, Identifiable, Se
         self.recordedPhase = phase
     }
 
+    public func withRenamedSource(_ newSource: DevTaskSource, oldDisplayName: String, newDisplayName: String) -> Self {
+        Self(
+            id: id,
+            source: newSource,
+            title: title == oldDisplayName ? newDisplayName : title,
+            workspaceName: workspaceName,
+            startedAt: startedAt,
+            lastActivityAt: lastActivityAt,
+            activities: activities,
+            phase: recordedPhase
+        )
+    }
+
     public func phase(at now: Date) -> CodexTaskPhase {
         guard let lastActivityAt else { return recordedPhase }
         let age = now.timeIntervalSince(lastActivityAt)
+        if source.isThirdParty && age < -30 { return .unknown }
         switch recordedPhase {
         case .running:
-            return age <= 90 ? .running : .completed
+            if age <= 90 { return .running }
+            return source.isThirdParty ? .quiet : .completed
         case .waitingForApproval, .waitingForInput:
             return age <= 300 ? recordedPhase : .quiet
         case .completed, .stopped, .quiet, .unknown:
             return recordedPhase
         }
+    }
+
+    public var scopedID: String {
+        source.isThirdParty ? "\(source.rawValue)/\(id)" : "\(source.rawValue)-\(id)"
     }
 }
 

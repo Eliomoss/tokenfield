@@ -58,8 +58,9 @@ final class AntigravityMonitorStore {
                     .appendingPathComponent("antigravity", isDirectory: true)
                 let db = root.appendingPathComponent("conversation_summaries.db")
                 let brain = root.appendingPathComponent("brain", isDirectory: true)
+                let quota = root.appendingPathComponent("plugin_data/tokenfield-quota/account-quota.json")
                 let fm = FileManager.default
-                return (fm.fileExists(atPath: db.path) || fm.fileExists(atPath: brain.path)) ? root : nil
+                return (fm.fileExists(atPath: db.path) || fm.fileExists(atPath: brain.path) || fm.fileExists(atPath: quota.path)) ? root : nil
             }.value
         }
         engine = LocalDirectoryMonitorEngine(

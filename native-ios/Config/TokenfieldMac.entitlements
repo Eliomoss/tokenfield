@@ -41,6 +41,7 @@
 		<string>/.gemini/antigravity/conversation_summaries.db-shm</string>
 		<string>/.gemini/antigravity/brain/</string>
 		<string>/.gemini/antigravity/plugin_data/tokenfield-quota/</string>
+		<string>/.tokenfield/agent-bridge/</string>
 		<string>/.gitconfig</string>
 		<string>/.config/git/</string>
 		<string>/.config/gh/</string>

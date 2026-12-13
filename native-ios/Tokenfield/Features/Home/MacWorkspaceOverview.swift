@@ -11,6 +11,13 @@ struct OverviewMetricSlot: Equatable {
     let warning: Bool
 }
 
+struct OverviewQuotaGroup: Identifiable {
+    let id: String
+    let title: String
+    let fiveHour: OverviewMetricSlot
+    let weekly: OverviewMetricSlot
+}
+
 struct OverviewAgentCardModel: Identifiable {
     let source: DevTaskSource
     let displayName: String
@@ -20,15 +27,21 @@ struct OverviewAgentCardModel: Identifiable {
     let needsAttention: Bool
     let statusBadge: String
     let statusDetail: String?
+    var activeStageLabel: String? = nil
+    var activeStageSymbol: String? = nil
+    var activeStepCount: Int = 0
+    var activeStartedAt: Date? = nil
     let ringTopProgress: Double?
     let ringBottomProgress: Double?
     let ringTopWarning: Bool
     let ringBottomWarning: Bool
     let primarySlot: OverviewMetricSlot
     let secondarySlot: OverviewMetricSlot?
+    var quotaGroups: [OverviewQuotaGroup] = []
+    var usageSummary: String? = nil
     let stamp: String?
 
-    var id: DevTaskSource { source }
+    var id: String { source.rawValue }
 }
 
 // MARK: - Unified Adaptive Palette
@@ -52,7 +65,6 @@ private struct OverviewPalette {
 
 private struct OverviewAgentCard: View {
     let item: OverviewAgentCardModel
-    let index: Int
     let onOpenQuota: () -> Void
     let onFocusHost: () -> Void
 
@@ -64,7 +76,6 @@ private struct OverviewAgentCard: View {
     var body: some View {
         let p = OverviewPalette(scheme, contrast)
         let tone: Color = item.needsAttention ? p.warning : (item.isActive ? p.accent : Color.secondary)
-        let hasDualRing = item.ringTopProgress != nil || item.ringBottomProgress != nil
 
         ContinuumCard(padding: 20, cornerRadius: 22, interactive: true) {
             // Top Bar: Agent Name + Live Dot + Action
@@ -80,13 +91,13 @@ private struct OverviewAgentCard: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(item.displayName)
+                        Text(verbatim: item.displayName)
                             .font(.headline.weight(.bold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         ContinuumPulseDot(color: tone, active: item.isActive, dotSize: 6)
                     }
-                    Text(AppLocalization.localize(item.statusBadge))
+                    Text(verbatim: AppLocalization.localize(item.statusBadge))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(item.needsAttention ? p.warning : .secondary)
                         .lineLimit(1)
@@ -94,7 +105,7 @@ private struct OverviewAgentCard: View {
 
                 Spacer(minLength: 8)
 
-                if item.isActive {
+                if item.isActive && !item.source.isThirdParty {
                     Button(action: onFocusHost) {
                         HStack(spacing: 3) {
                             Text(item.needsAttention ? "去处理" : "切到窗口")
@@ -125,41 +136,33 @@ private struct OverviewAgentCard: View {
                 }
             }
 
-            // Middle: Equal-Weight Dual Metrics + Asymmetric Dual-Arc Ring
-            HStack(alignment: .center, spacing: 16) {
-                if hasDualRing {
-                    SplitQuotaArcRing(
-                        topProgress: item.ringTopProgress,
-                        bottomProgress: item.ringBottomProgress,
-                        topTint: item.ringTopWarning ? p.warning : p.accent,
-                        bottomTint: item.ringBottomWarning ? p.warning : p.accent.opacity(0.76),
-                        track: p.meterTrack,
-                        size: 62,
-                        lineWidth: 5.5,
-                        centerSymbol: item.symbol,
-                        centerTint: (item.needsAttention ? p.warning : p.accent).opacity(0.75)
-                    )
+            if item.quotaGroups.isEmpty {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    metricSummary(palette: p)
+                    Spacer(minLength: 0)
                 }
-
-                HStack(alignment: .top, spacing: 16) {
-                    metricColumn(item.primarySlot, palette: p)
-                    if let secondary = item.secondarySlot {
-                        Rectangle()
-                            .fill(p.hairline)
-                            .frame(width: 1)
-                            .padding(.vertical, 4)
-                        metricColumn(secondary, palette: p)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                groupedQuota(palette: p)
             }
-            .padding(.vertical, 2)
 
-            // Footer: Live Task Summary or Stamp
+            if let usageSummary = item.usageSummary {
+                Text(AppLocalization.localize(usageSummary))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            // Footer: Live Stage Telemetry Pill or Stamp (replaces meaningless bouncing bars)
             if let statusDetail = item.statusDetail, !statusDetail.isEmpty {
                 HStack(spacing: 8) {
-                    if item.isActive {
-                        ContinuumWaveBars(color: tone, active: !item.needsAttention, barHeight: 11)
+                    if item.isActive, let stageLabel = item.activeStageLabel {
+                        LiveStageCompactBadge(
+                            label: stageLabel,
+                            symbol: item.activeStageSymbol ?? (item.needsAttention ? "exclamationmark.triangle.fill" : "bolt.fill"),
+                            tone: tone,
+                            startedAt: item.activeStartedAt,
+                            stepCount: item.activeStepCount
+                        )
                     }
                     Text(AppLocalization.localize(statusDetail))
                         .font(.caption)
@@ -185,14 +188,68 @@ private struct OverviewAgentCard: View {
                 }
             }
         }
-        .continuumEntrance(index: index)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.agent.\(item.source.rawValue)")
     }
 
+    private func metricSummary(palette p: OverviewPalette) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            if item.ringTopProgress != nil || item.ringBottomProgress != nil {
+                SplitQuotaArcRing(
+                    topProgress: item.ringTopProgress,
+                    bottomProgress: item.ringBottomProgress,
+                    topTint: item.ringTopWarning ? p.warning : p.accent,
+                    bottomTint: item.ringBottomWarning ? p.warning : p.accent.opacity(0.76),
+                    track: p.meterTrack,
+                    size: 62,
+                    lineWidth: 5.5,
+                    centerSymbol: item.symbol,
+                    centerTint: (item.needsAttention ? p.warning : p.accent).opacity(0.75)
+                )
+            }
+
+            HStack(alignment: .top, spacing: 16) {
+                metricColumn(item.primarySlot, palette: p)
+                    .overlay(alignment: .trailing) {
+                        if item.secondarySlot != nil {
+                            Rectangle()
+                                .fill(p.hairline)
+                                .frame(width: 1)
+                                .padding(.vertical, 4)
+                                .offset(x: 8)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                if let secondary = item.secondarySlot {
+                    metricColumn(secondary, palette: p)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func groupedQuota(palette: OverviewPalette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(item.quotaGroups) { group in
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(group.title)
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    HStack(alignment: .top, spacing: 16) {
+                        metricColumn(group.fiveHour, palette: palette)
+                        metricColumn(group.weekly, palette: palette)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("home.agent.\(item.source.rawValue).quota.\(group.id)")
+            }
+        }
+    }
+
     private func metricColumn(_ slot: OverviewMetricSlot, palette p: OverviewPalette) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(AppLocalization.localize(slot.label))
+            Text(verbatim: AppLocalization.localize(slot.label))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -200,7 +257,7 @@ private struct OverviewAgentCard: View {
             renderedValue(slot.value, warning: slot.warning, palette: p)
 
             if let detail = slot.detail, !detail.isEmpty {
-                Text(AppLocalization.localize(detail))
+                Text(verbatim: AppLocalization.localize(detail))
                     .font(.caption2)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -216,11 +273,11 @@ private struct OverviewAgentCard: View {
         let num = trimmed.hasSuffix("%") ? String(trimmed.dropLast()) : ""
         if !num.isEmpty, num.allSatisfy({ $0.isNumber || $0 == "." }) {
             (
-                Text(num)
+                Text(verbatim: num)
                     .font(.system(size: metricSize, weight: .bold, design: .default))
                     .tracking(-0.6)
                     .foregroundStyle(warning ? p.warning : Color.primary)
-                + Text("%")
+                + Text(verbatim: "%")
                     .font(.system(size: metricSize * 0.48, weight: .semibold, design: .default))
                     .foregroundStyle(warning ? p.warning.opacity(0.78) : Color.secondary)
             )
@@ -229,7 +286,7 @@ private struct OverviewAgentCard: View {
             .lineLimit(1)
             .minimumScaleFactor(0.6)
         } else {
-            Text(AppLocalization.localize(trimmed))
+            Text(verbatim: AppLocalization.localize(trimmed))
                 .font(.system(size: metricSize * 0.78, weight: .bold, design: .default))
                 .monospacedDigit()
                 .modifier(NativeNumericFeedback())
@@ -253,6 +310,9 @@ struct MacWorkspaceOverview: View {
     let liveDetail: String?
     let liveActive: Bool
     let liveNeedsAttention: Bool
+    var liveActivityKind: CodexActivity.Kind? = nil
+    var liveStepCount: Int = 0
+    var liveStartedAt: Date? = nil
     let primaryActiveSource: DevTaskSource?
     let onOpenQuota: () -> Void
     let onOpenTrends: (() -> Void)?
@@ -262,13 +322,8 @@ struct MacWorkspaceOverview: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var gridColumns: [GridItem] {
-        if width < 680 || agentCards.count <= 1 {
-            return [GridItem(.flexible(), spacing: 16)]
-        }
-        return [
-            GridItem(.flexible(), spacing: 16),
-            GridItem(.flexible(), spacing: 16)
-        ]
+        let column = GridItem(.flexible(), spacing: 16, alignment: .topLeading)
+        return width < 680 || agentCards.count <= 1 ? [column] : [column, column]
     }
 
     var body: some View {
@@ -276,16 +331,14 @@ struct MacWorkspaceOverview: View {
             // 1. Live Attention / Active Strip (compact, jumps straight to host when active)
             if liveActive {
                 liveStrip
-                    .continuumEntrance(index: 0)
             }
 
             // 2. Equal-Weight Multi-Agent Grid (all user-enabled agents shown fairly)
             if !agentCards.isEmpty {
                 LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 16) {
-                    ForEach(Array(agentCards.enumerated()), id: \.element.id) { idx, card in
+                    ForEach(agentCards) { card in
                         OverviewAgentCard(
                             item: card,
-                            index: idx + (liveActive ? 1 : 0),
                             onOpenQuota: onOpenQuota,
                             onFocusHost: {
                                 if !HostAppActivator.activate(source: card.source) {
@@ -306,7 +359,6 @@ struct MacWorkspaceOverview: View {
                 title: "近 12 周消耗热力图",
                 onOpenTrends: onOpenTrends
             )
-            .continuumEntrance(index: agentCards.count + 1)
             .continuumScrollBand()
         }
         .frame(width: width, alignment: .topLeading)
@@ -345,9 +397,15 @@ struct MacWorkspaceOverview: View {
 
                 Spacer(minLength: 10)
 
-                ContinuumWaveBars(color: tone, active: !liveNeedsAttention, barHeight: 13)
+                LiveExecutionStageStrip(
+                    currentStage: Self.resolveStage(kind: liveActivityKind, needsAttention: liveNeedsAttention),
+                    needsAttention: liveNeedsAttention,
+                    stepCount: liveStepCount,
+                    startedAt: liveStartedAt,
+                    compact: true
+                )
 
-                if let source = primaryActiveSource {
+                if let source = primaryActiveSource, !source.isThirdParty {
                     Button {
                         if !HostAppActivator.activate(source: source) {
                             onOpenQuota()
@@ -364,6 +422,16 @@ struct MacWorkspaceOverview: View {
                 .buttonStyle(ContinuumGlassButtonStyle())
                 .accessibilityIdentifier("home.live-progress")
             }
+        }
+    }
+
+    private static func resolveStage(kind: CodexActivity.Kind?, needsAttention: Bool) -> LiveExecutionStageStrip.Stage {
+        if needsAttention { return .review }
+        switch kind {
+        case .fileChange: return .edit
+        case .command, .tool: return .execute
+        case .message, .completed: return .review
+        default: return .analyze
         }
     }
 }

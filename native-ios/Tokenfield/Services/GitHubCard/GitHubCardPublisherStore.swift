@@ -34,7 +34,7 @@ enum GitHubCardPublishError: LocalizedError, Equatable {
         case .featureDisabled:
             return "请先开启「GitHub 主页卡片」开关后再发布。"
         case .invalidRepository:
-            return "目标仓库格式无效，请输入 owner/repo（例如 owner/repo）。"
+            return "目标仓库格式无效，请输入 owner/repo（例如 yourname/yourname）。"
         case .missingLocalDirectory:
             return "请先选择一个已克隆到本地的 GitHub 仓库文件夹。"
         case .staleBookmark:
@@ -164,6 +164,8 @@ final class GitHubCardPublisherStore {
     private(set) var localRepoDisplayPath: String?
     private(set) var isPublishing = false
     private(set) var isTestingConnection = false
+    private(set) var isCompactingCache = false
+    private(set) var localGitCacheBytes: Int64?
     private(set) var lastStatusMessage: String?
     private(set) var lastStatusIsError = false
     private(set) var lastPublishedSummary: GitHubCardSummary?
@@ -232,9 +234,11 @@ final class GitHubCardPublisherStore {
                 let loaded = Self.loadExistingLedgers(in: url, currentDeviceFilename: config.sanitizedDeviceFilename)
                 cachedDeviceLedger = loaded.current
                 cachedOtherLedgers = loaded.others
+                localGitCacheBytes = Self.measureGitDirectoryBytes(in: url)
             } else {
                 cachedDeviceLedger = []
                 cachedOtherLedgers = []
+                localGitCacheBytes = nil
                 lastStatusIsError = true
                 lastStatusMessage = GitHubCardPublishError.notAGitRepository.localizedDescription
             }
@@ -248,6 +252,7 @@ final class GitHubCardPublisherStore {
         defaults.removeObject(forKey: Self.bookmarkKey)
         defaults.removeObject(forKey: Self.pathKey)
         localRepoDisplayPath = nil
+        localGitCacheBytes = nil
         cachedDeviceLedger = []
         cachedOtherLedgers = []
         lastStatusMessage = nil
@@ -267,7 +272,7 @@ final class GitHubCardPublisherStore {
     /// Read-only diagnostic check: validates `.git`, `origin` remote, and authentication via `git ls-remote --heads origin`.
     /// Never modifies repository files or touches credentials.
     func testGitConnection() async {
-        guard !isPublishing && !isTestingConnection else { return }
+        guard !isPublishing && !isTestingConnection && !isCompactingCache else { return }
         let isEN = AppLocalization.isEnglish()
         let repoURL: URL
         do {
@@ -321,15 +326,86 @@ final class GitHubCardPublisherStore {
         }
     }
 
+    /// Safely compacts and prunes local `.git` object cache (`git gc --prune=now`) without touching
+    /// working tree files, branch history, or requiring force-push.
+    func compactGitCache() async {
+        guard !isPublishing && !isTestingConnection && !isCompactingCache else { return }
+        let isEN = AppLocalization.isEnglish()
+        let repoURL: URL
+        do {
+            repoURL = try resolveBookmarkedRepository()
+        } catch let err as GitHubCardPublishError {
+            _ = fail(err)
+            return
+        } catch {
+            _ = fail(.staleBookmark)
+            return
+        }
+
+        isCompactingCache = true
+        lastStatusIsError = false
+        lastStatusMessage = isEN ? "Compacting local .git cache…" : "正在清理并压缩本地 .git 历史缓存…"
+        defer { isCompactingCache = false }
+
+        let scoped = repoURL.startAccessingSecurityScopedResource()
+        defer { if scoped { repoURL.stopAccessingSecurityScopedResource() } }
+
+        let gitMarker = repoURL.appendingPathComponent(".git")
+        guard FileManager.default.fileExists(atPath: gitMarker.path) else {
+            _ = fail(.notAGitRepository)
+            return
+        }
+
+        let beforeBytes = await Task.detached(priority: .utility) {
+            Self.measureGitDirectoryBytes(in: repoURL)
+        }.value
+
+        do {
+            let gcOut = try await gitRunner.run(arguments: ["gc", "--prune=now"], in: repoURL)
+            if gcOut.exitCode != 0 {
+                _ = fail(classifyGitError(step: "git gc", output: gcOut))
+                return
+            }
+
+            let afterBytes = await Task.detached(priority: .utility) {
+                Self.measureGitDirectoryBytes(in: repoURL)
+            }.value
+            localGitCacheBytes = afterBytes
+
+            let beforeText = beforeBytes.map(Self.formatByteCount) ?? "—"
+            let afterText = afterBytes.map(Self.formatByteCount) ?? "—"
+            let freed = max(0, (beforeBytes ?? 0) - (afterBytes ?? 0))
+
+            lastStatusIsError = false
+            if freed >= 1024 {
+                let freedText = Self.formatByteCount(freed)
+                lastStatusMessage = isEN
+                    ? "Git cache compacted: \(beforeText) → \(afterText) (freed \(freedText))."
+                    : "已清理并压缩 Git 缓存：\(beforeText) → \(afterText)（释放 \(freedText)）。"
+            } else {
+                lastStatusMessage = isEN
+                    ? "Git cache is already compact (\(afterText))."
+                    : "Git 缓存已是最紧凑状态（当前 \(afterText)）。"
+            }
+        } catch {
+            _ = fail(.gitCommandFailed(step: "git gc", detail: error.localizedDescription))
+        }
+    }
+
+    static func formatByteCount(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
+    }
+
     /// Loads existing JSONL ledgers asynchronously off the main thread so SwiftUI body stays 100% pure.
     func refreshCachedLedgers() async {
         guard let bookmarkData = defaults.data(forKey: Self.bookmarkKey) else {
             cachedDeviceLedger = []
             cachedOtherLedgers = []
+            localGitCacheBytes = nil
             return
         }
         let deviceStem = config.sanitizedDeviceFilename
-        let loaded = await Task.detached(priority: .utility) { () -> (path: String?, current: [GitHubCardDailyRecord], others: [[GitHubCardDailyRecord]]) in
+        let loaded = await Task.detached(priority: .utility) { () -> (path: String?, current: [GitHubCardDailyRecord], others: [[GitHubCardDailyRecord]], gitBytes: Int64?) in
             var stale = false
             guard let url = try? URL(
                 resolvingBookmarkData: bookmarkData,
@@ -337,12 +413,13 @@ final class GitHubCardPublisherStore {
                 relativeTo: nil,
                 bookmarkDataIsStale: &stale
             ) else {
-                return (nil, [], [])
+                return (nil, [], [], nil)
             }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let ledgers = Self.loadExistingLedgers(in: url, currentDeviceFilename: deviceStem)
-            return (url.path, ledgers.current, ledgers.others)
+            let gitBytes = Self.measureGitDirectoryBytes(in: url)
+            return (url.path, ledgers.current, ledgers.others, gitBytes)
         }.value
 
         if let path = loaded.path, localRepoDisplayPath != path {
@@ -354,11 +431,54 @@ final class GitHubCardPublisherStore {
         if cachedOtherLedgers != loaded.others {
             cachedOtherLedgers = loaded.others
         }
+        if localGitCacheBytes != loaded.gitBytes {
+            localGitCacheBytes = loaded.gitBytes
+        }
+    }
+
+    /// Collects all known third-party agents from live/discovered adapters plus historical ledgers.
+    func availableThirdPartyAgents(
+        from reports: [AgentBridgeReport] = [],
+        discovered: [DiscoveredThirdPartyAgent] = []
+    ) -> [GitHubCardThirdPartyAgent] {
+        var byID: [String: GitHubCardThirdPartyAgent] = [:]
+        var orderedIDs: [String] = []
+        func register(id: String, name: String?) {
+            let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedID.isEmpty else { return }
+            let descriptor = GitHubCardThirdPartyAgent(id: trimmedID, displayName: name)
+            if byID[trimmedID] == nil {
+                orderedIDs.append(trimmedID)
+                byID[trimmedID] = descriptor
+            } else if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                byID[trimmedID] = descriptor
+            }
+        }
+        for agent in discovered {
+            register(id: agent.id, name: agent.displayName)
+        }
+        for report in reports {
+            register(id: report.id, name: report.displayName)
+        }
+        for record in cachedDeviceLedger {
+            for id in record.thirdParty.keys.sorted() {
+                register(id: id, name: nil)
+            }
+        }
+        for ledger in cachedOtherLedgers {
+            for record in ledger {
+                for id in record.thirdParty.keys.sorted() {
+                    register(id: id, name: nil)
+                }
+            }
+        }
+        return orderedIDs.compactMap { byID[$0] }
     }
 
     /// Pure in-memory preview summary — zero disk I/O, zero state mutations.
     func previewSummary(
         input: GitHubCardAggregationInput,
+        availableThirdPartyAgents: [GitHubCardThirdPartyAgent] = [],
         now: Date = Date(),
         calendar: Calendar = .current
     ) -> GitHubCardSummary {
@@ -367,18 +487,23 @@ final class GitHubCardPublisherStore {
         let combined = cachedOtherLedgers.isEmpty
             ? mergedDevice
             : GitHubCardLedger.mergeAcrossDevices([mergedDevice] + cachedOtherLedgers)
+        let opts = config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents)
         return GitHubCardAggregator.summarize(
             records: combined,
             settings: input.settings,
-            options: config.renderOptions,
+            options: opts,
             now: now,
             calendar: calendar
         )
     }
 
     /// Renders pure in-memory preview SVGs matching the user's current customization options.
-    func previewSVGs(summary: GitHubCardSummary, theme: GitHubCardTheme) -> (stats: String, daily: String) {
-        let opts = config.renderOptions
+    func previewSVGs(
+        summary: GitHubCardSummary,
+        theme: GitHubCardTheme,
+        availableThirdPartyAgents: [GitHubCardThirdPartyAgent] = []
+    ) -> (stats: String, daily: String) {
+        let opts = config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents)
         return (
             stats: GitHubCardSVGRenderer.renderStatsCard(summary: summary, theme: theme, options: opts),
             daily: GitHubCardSVGRenderer.renderDailyCard(summary: summary, theme: theme, options: opts)
@@ -387,6 +512,7 @@ final class GitHubCardPublisherStore {
 
     /// Invoked from the existing in-app periodic timer loop; respects user-configured interval without creating launchd daemons.
     func evaluateDailyAutoPublishIfNeeded(
+        availableThirdPartyAgents: [GitHubCardThirdPartyAgent] = [],
         inputProvider: () -> GitHubCardAggregationInput,
         now: Date = Date(),
         calendar: Calendar = .current
@@ -407,17 +533,23 @@ final class GitHubCardPublisherStore {
             return
         }
         lastAutoAttemptAt = now
-        _ = await publishNow(input: inputProvider(), now: now, calendar: calendar)
+        _ = await publishNow(
+            input: inputProvider(),
+            availableThirdPartyAgents: availableThirdPartyAgents,
+            now: now,
+            calendar: calendar
+        )
     }
 
     @discardableResult
     func publishNow(
         input: GitHubCardAggregationInput,
+        availableThirdPartyAgents: [GitHubCardThirdPartyAgent] = [],
         now: Date = Date(),
         calendar: Calendar = .current
     ) async -> Result<GitHubCardPublishResult, GitHubCardPublishError> {
-        guard !isPublishing else {
-            return .failure(.gitCommandFailed(step: "发布", detail: "正在发布中，请稍候。"))
+        guard !isPublishing && !isCompactingCache else {
+            return .failure(.gitCommandFailed(step: "发布", detail: "正在发布或清理缓存中，请稍候。"))
         }
         guard config.enabled else {
             return fail(.featureDisabled)
@@ -456,7 +588,7 @@ final class GitHubCardPublisherStore {
             existingDeviceRecords: existing.current,
             otherDeviceLedgers: existing.others,
             input: input,
-            options: config.renderOptions,
+            options: config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents),
             now: now,
             calendar: calendar
         )
@@ -540,6 +672,14 @@ final class GitHubCardPublisherStore {
                 return fail(classifyGitError(step: "git push", output: pushOut))
             }
 
+            // 7. Automatic lightweight object packing (non-fatal, keeps .git compact over time)
+            if commitCreated {
+                _ = try? await gitRunner.run(arguments: ["gc", "--auto"], in: repoURL)
+            }
+            localGitCacheBytes = await Task.detached(priority: .utility) {
+                Self.measureGitDirectoryBytes(in: repoURL)
+            }.value
+
             let today = DateCodec.day(now, calendar: calendar)
             config.lastPublishedDay = today
             config.lastPublishedAt = now
@@ -590,6 +730,32 @@ final class GitHubCardPublisherStore {
             localRepoDisplayPath = url.path
         }
         return url
+    }
+
+    nonisolated private static func measureGitDirectoryBytes(in repoURL: URL) -> Int64? {
+        let gitDir = repoURL.appendingPathComponent(".git", isDirectory: true)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: gitDir.path, isDirectory: &isDir), isDir.boolValue else {
+            return nil
+        }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: gitDir,
+            includingPropertiesForKeys: Array(keys),
+            options: [],
+            errorHandler: nil
+        ) else {
+            return nil
+        }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: keys),
+                  values.isRegularFile == true else { continue }
+            if let allocated = values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize {
+                total += Int64(allocated)
+            }
+        }
+        return total
     }
 
     nonisolated private static func loadExistingLedgers(

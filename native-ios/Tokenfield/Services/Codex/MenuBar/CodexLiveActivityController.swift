@@ -69,6 +69,7 @@ final class CodexLiveActivityController {
         guard !stopping else { return }
         let nowActive = progress.isActive
         let previousSource = latestProgress?.sourceHeadline ?? connectedSources
+        let hadBuiltInActivity = latestProgress?.activeSources.contains { !$0.isThirdParty } ?? false
         latestProgress = progress
         connectedSourcesLabel = connectedSources
 
@@ -81,7 +82,7 @@ final class CodexLiveActivityController {
         } else if wasTaskActive && !nowActive {
             batch += 1
             attempted = false
-            if mode == .systemLiveActivity, current != nil, !isPreviewing {
+            if mode == .systemLiveActivity, current != nil, !isPreviewing, hadBuiltInActivity {
                 startCompletionFlash(sourceLabel: previousSource)
             }
         }

@@ -69,13 +69,21 @@ private struct EqualTwoColumnLayout: Layout {
 /// and stacks cleanly into a single column on narrow widths.
 struct AdaptiveColumns<Leading: View, Trailing: View>: View {
     let wide: Bool
+    var width: CGFloat? = nil
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
-            if wide {
+            if wide, let width {
+                // Page shells already know their content width. Give each column a single width proposal.
+                let columnWidth = max(0, (width - 20) / 2)
+                HStack(alignment: .top, spacing: 20) {
+                    leading.frame(width: columnWidth, alignment: .topLeading)
+                    trailing.frame(width: columnWidth, alignment: .topLeading)
+                }
+            } else if wide {
                 EqualTwoColumnLayout(spacing: 20) {
                     leading.frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
                     trailing.frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)

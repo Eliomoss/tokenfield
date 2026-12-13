@@ -121,6 +121,85 @@ final class AntigravityTelemetryTests: XCTestCase {
         XCTAssertEqual(progress.latestActivityKind?.capsuleLabel, "子任务协作")
     }
 
+    func testAccountQuotaFileSupportsIdleStartAndKeepsModelPoolsSeparate() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let root = tempDir.appendingPathComponent("plugin_data/tokenfield-quota", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let accountFile = root.appendingPathComponent("account-quota.json")
+        let observed = now.ISO8601Format()
+        let reset = now.addingTimeInterval(3600).ISO8601Format()
+        try """
+        {
+          "schemaVersion": 1,
+          "updatedAt": "\(observed)",
+          "pools": [
+            {
+              "id": "gemini",
+              "fiveHour": {"remainingPercent": 100, "usedPercent": 0, "observedAt": "\(observed)", "resetsAt": "\(reset)"},
+              "weekly": {"remainingPercent": 50, "usedPercent": 50, "observedAt": "\(observed)"}
+            },
+            {"id": "3p", "weekly": {"remainingPercent": 75, "usedPercent": 25, "observedAt": "\(observed)"}}
+          ]
+        }
+        """.write(to: accountFile, atomically: true, encoding: .utf8)
+
+        let reader = AntigravityLogReader(rootURL: tempDir)
+        let first = try await reader.refresh(now: now)
+        XCTAssertTrue(first.sessions.isEmpty)
+        XCTAssertEqual(first.quotaBridge?.fiveHour?.remainingPercent, 100)
+        XCTAssertEqual(first.quotaBridge?.fiveHour?.resetsAt, now.addingTimeInterval(3600))
+        XCTAssertEqual(first.quotaBridge?.weekly?.remainingPercent, 50)
+        let accountQuota = try XCTUnwrap(first.accountQuota)
+        XCTAssertEqual(accountQuota.updatedAt, now)
+        XCTAssertEqual(accountQuota.pools.map(\.id), ["gemini", "3p"])
+        XCTAssertEqual(accountQuota.pools.first { $0.id == "3p" }?.weekly?.remainingPercent, 75)
+        let targets = await reader.watchTargets()
+        XCTAssertTrue(targets.contains(accountFile))
+
+        let previous = now.addingTimeInterval(-600).ISO8601Format()
+        try """
+        {
+          "schemaVersion": 1,
+          "source": "plugin-transcripts",
+          "updatedAt": "\(previous)",
+          "activeModel": "claude-example",
+          "todayUsage": {"inputTokens": 100, "outputTokens": 25, "cacheReadTokens": 0, "totalTokens": 125, "requests": 1}
+        }
+        """.write(to: root.appendingPathComponent("quota-bridge.json"), atomically: true, encoding: .utf8)
+        let second = try await reader.refresh(now: now)
+        XCTAssertNil(second.quotaBridge?.fiveHour)
+        XCTAssertEqual(second.quotaBridge?.weekly?.remainingPercent, 75)
+        XCTAssertEqual(second.quotaBridge?.quotaObservedAt, now)
+        XCTAssertEqual(second.quotaBridge?.updatedAt, now.addingTimeInterval(-600))
+        XCTAssertEqual(second.quotaBridge?.todayUsage?.effectiveTotalTokens, 125)
+        XCTAssertEqual(second.accountQuota, accountQuota)
+    }
+
+    func testAccountQuotaKeepsAvailablePoolWhenDefaultPoolIsMissing() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let folder = tempDir.appendingPathComponent("plugin_data/tokenfield-quota", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let observed = now.ISO8601Format()
+        try """
+        {
+          "schemaVersion": 1,
+          "updatedAt": "\(observed)",
+          "pools": [{
+            "id": "3p",
+            "fiveHour": {"remainingPercent": 100, "usedPercent": 0, "observedAt": "\(observed)"},
+            "weekly": {"remainingPercent": 86, "usedPercent": 14, "observedAt": "\(observed)"}
+          }]
+        }
+        """.write(to: folder.appendingPathComponent("account-quota.json"), atomically: true, encoding: .utf8)
+
+        let snapshot = try await AntigravityLogReader(rootURL: tempDir).refresh(now: now)
+        let pool = try XCTUnwrap(snapshot.accountQuota?.pools.first)
+        XCTAssertEqual(pool.id, "3p")
+        XCTAssertEqual(pool.fiveHour?.remainingPercent, 100)
+        XCTAssertNil(pool.fiveHour?.resetsAt)
+        XCTAssertEqual(pool.weekly?.remainingPercent, 86)
+    }
+
     func testReadsPluginQuotaBridgeAndIncludesWatchTarget() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let brainDir = tempDir.appendingPathComponent("brain", isDirectory: true)

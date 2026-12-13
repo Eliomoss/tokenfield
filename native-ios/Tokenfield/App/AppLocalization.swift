@@ -1,13 +1,78 @@
 import Foundation
 import SwiftUI
 import TokenfieldCore
+#if os(macOS)
+import AppKit
+#endif
 
 enum AppLocalization {
     static let storageKey = "appLanguage"
 
-    static var currentPreference: String {
-        UserDefaults.standard.string(forKey: storageKey) ?? "system"
+    private final class Cache: @unchecked Sendable {
+        let lock = NSLock()
+        var preference: String
+        let systemLanguageCode: String
+        let launchLanguageCode: String
+        var bundles: [String: Bundle] = [:]
+        var tables: [String: [String: String]] = [:]
+
+        init() {
+            let saved = UserDefaults.standard.string(forKey: AppLocalization.storageKey) ?? "system"
+            self.preference = saved
+            let sysCode = SystemLocaleDefaults.resolve().languageCode
+            self.systemLanguageCode = sysCode
+            if let preferred = Bundle.main.preferredLocalizations.first?.lowercased() {
+                self.launchLanguageCode = preferred.hasPrefix("en") ? "en" : "zh-Hans"
+            } else {
+                self.launchLanguageCode = (saved == "en") ? "en" : ((saved == "zh-Hans") ? "zh-Hans" : sysCode)
+            }
+        }
     }
+
+    private static let cache = Cache()
+
+    static var currentPreference: String {
+        cache.lock.lock()
+        defer { cache.lock.unlock() }
+        return cache.preference
+    }
+
+    static var launchLanguageCode: String {
+        cache.launchLanguageCode
+    }
+
+    static func applyLanguagePreference(_ preference: String) {
+        cache.lock.lock()
+        cache.preference = preference
+        cache.lock.unlock()
+
+        let defaults = UserDefaults.standard
+        defaults.set(preference, forKey: storageKey)
+        switch preference {
+        case "zh-Hans", "en":
+            defaults.set([preference], forKey: "AppleLanguages")
+        default:
+            defaults.removeObject(forKey: "AppleLanguages")
+        }
+    }
+
+    static func needsRestart(for preference: String = currentPreference) -> Bool {
+        resolvedLanguageCode(for: preference) != cache.launchLanguageCode
+    }
+
+    #if os(macOS)
+    @MainActor
+    static func relaunchApp() {
+        let url = Bundle.main.bundleURL
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { _, _ in
+            Task { @MainActor in
+                NSApp.terminate(nil)
+            }
+        }
+    }
+    #endif
 
     static func resolvedLanguageCode(for preference: String = currentPreference) -> String {
         switch preference {
@@ -16,7 +81,7 @@ enum AppLocalization {
         case "en":
             return "en"
         default:
-            return SystemLocaleDefaults.resolve().languageCode
+            return cache.systemLanguageCode
         }
     }
 
@@ -30,16 +95,56 @@ enum AppLocalization {
 
     static func bundle(for preference: String = currentPreference) -> Bundle {
         let code = resolvedLanguageCode(for: preference)
+        cache.lock.lock()
+        if let existing = cache.bundles[code] {
+            cache.lock.unlock()
+            return existing
+        }
+        cache.lock.unlock()
+
+        let resolved: Bundle
         if let path = Bundle.main.path(forResource: code, ofType: "lproj"),
            let localizedBundle = Bundle(path: path) {
-            return localizedBundle
+            resolved = localizedBundle
+        } else {
+            resolved = .main
         }
-        return .main
+
+        cache.lock.lock()
+        cache.bundles[code] = resolved
+        cache.lock.unlock()
+        return resolved
+    }
+
+    private static func stringTable(for code: String) -> [String: String] {
+        cache.lock.lock()
+        if let existing = cache.tables[code] {
+            cache.lock.unlock()
+            return existing
+        }
+        cache.lock.unlock()
+
+        var loaded: [String: String] = [:]
+        if let url = Bundle.main.url(forResource: "Localizable", withExtension: "strings", subdirectory: "\(code).lproj"),
+           let data = try? Data(contentsOf: url),
+           let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: String] {
+            loaded = plist
+        }
+
+        cache.lock.lock()
+        cache.tables[code] = loaded
+        cache.lock.unlock()
+        return loaded
     }
 
     /// Programmatic localization lookup for non-SwiftUI strings (AppKit menu bar items, alerts, errors, window titles).
     static func tr(_ key: String, preference: String = currentPreference) -> String {
-        bundle(for: preference).localizedString(forKey: key, value: key, table: nil)
+        let code = resolvedLanguageCode(for: preference)
+        let table = stringTable(for: code)
+        if let hit = table[key] {
+            return hit
+        }
+        return key
     }
 
     /// Translates static keys and dynamic Chinese telemetry/countdown/cycle strings into clean Apple-style English
@@ -80,11 +185,21 @@ enum AppLocalization {
             let inner = String(s.dropFirst("预计 ".count).dropLast(" 重置".count))
             return "Resets \(inner)"
         }
+        if s.hasPrefix("高频主力工具，单小时成本仅 ") {
+            return "Daily driver · only \(s.dropFirst("高频主力工具，单小时成本仅 ".count))/hr"
+        }
+        if s.hasPrefix("月省 ") {
+            return "Save \(s.dropFirst("月省 ".count))/mo"
+        }
         if s.hasPrefix("更新于 ") {
             return "Updated \(s.dropFirst("更新于 ".count))"
         }
         if s.hasPrefix("手机同步 ") {
             return "iPhone synced \(s.dropFirst("手机同步 ".count))"
+        }
+        if s.hasPrefix("专注进行中 · 后台共有 ") && s.hasSuffix(" 个 Agent 并行运行") {
+            let inner = String(s.dropFirst("专注进行中 · 后台共有 ".count).dropLast(" 个 Agent 并行运行".count))
+            return "Focusing · \(inner) agents active in background"
         }
         if s.contains(" · ") {
             let parts = s.components(separatedBy: " · ")

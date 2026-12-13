@@ -39,14 +39,87 @@ public enum GitHubCardSource: String, Codable, CaseIterable, Hashable, Sendable,
         }
     }
 
-    public init(devTaskSource: DevTaskSource) {
+    public init?(devTaskSource: DevTaskSource) {
         switch devTaskSource {
         case .claudeCode: self = .claudeCode
         case .codex: self = .codex
         case .geminiCLI: self = .geminiCLI
         case .cursor: self = .cursor
         case .antigravity: self = .antigravity
+        case .thirdParty: return nil
         }
+    }
+}
+
+/// Descriptor for a dynamically connected third-party Agent (e.g. DeepSeek Harness, Qwen Code)
+/// so it renders alongside the 5 built-in Agents in GitHub Profile Cards.
+public struct GitHubCardThirdPartyAgent: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let displayName: String
+
+    public init(id: String, displayName: String? = nil) {
+        self.id = id
+        let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.displayName = trimmed.isEmpty ? Self.fallbackDisplayName(for: id) : trimmed
+    }
+
+    public var accentHexLight: String { Self.palette(for: id).light }
+    public var accentHexDark: String { Self.palette(for: id).dark }
+
+    private static func fallbackDisplayName(for id: String) -> String {
+        id.split(separator: "-")
+            .map { part in
+                let s = String(part)
+                if s.lowercased() == "deepseek" { return "DeepSeek" }
+                if s.lowercased() == "cli" { return "CLI" }
+                if s.lowercased() == "ai" { return "AI" }
+                return s.prefix(1).uppercased() + s.dropFirst()
+            }
+            .joined(separator: " ")
+    }
+
+    private static func palette(for id: String) -> (light: String, dark: String) {
+        let lower = id.lowercased()
+        if lower.contains("deepseek") { return ("#4D6BFE", "#7C93FF") }
+        if lower.contains("qwen") { return ("#635BFF", "#938CFF") }
+        if lower.contains("minimax") { return ("#E11D48", "#FB7185") }
+        if lower.contains("workbuddy") { return ("#0D9488", "#2DD4BF") }
+        let swatches: [(String, String)] = [
+            ("#2563EB", "#60A5FA"),
+            ("#0F766E", "#2DD4BF"),
+            ("#B45309", "#F59E0B"),
+            ("#7C3AED", "#A78BFA"),
+            ("#BE185D", "#F472B6"),
+            ("#047857", "#34D399")
+        ]
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in lower.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        return swatches[Int(hash % UInt64(swatches.count))]
+    }
+}
+
+public struct GitHubCardCustomSourceTotal: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let displayName: String
+    public let tokens: Int64
+    public let accentHexLight: String
+    public let accentHexDark: String
+
+    public init(
+        id: String,
+        displayName: String,
+        tokens: Int64,
+        accentHexLight: String,
+        accentHexDark: String
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.tokens = max(0, tokens)
+        self.accentHexLight = accentHexLight
+        self.accentHexDark = accentHexDark
     }
 }
 
@@ -144,6 +217,8 @@ public struct GitHubCardRenderOptions: Codable, Equatable, Sendable {
     public static let presetWindowDays: [Int] = [7, 14, 30, 60, 90]
 
     public var visibleSources: [GitHubCardSource]
+    public var availableThirdPartyAgents: [GitHubCardThirdPartyAgent]
+    public var hiddenThirdPartySourceIDs: [String]
     public var hideZeroSources: Bool
     public var windowDays: Int
     public var showAPIValue: Bool
@@ -153,6 +228,8 @@ public struct GitHubCardRenderOptions: Codable, Equatable, Sendable {
 
     public init(
         visibleSources: [GitHubCardSource] = GitHubCardSource.allCases,
+        availableThirdPartyAgents: [GitHubCardThirdPartyAgent] = [],
+        hiddenThirdPartySourceIDs: [String] = [],
         hideZeroSources: Bool = false,
         windowDays: Int = GitHubCardRenderOptions.defaultWindowDays,
         showAPIValue: Bool = true,
@@ -161,6 +238,8 @@ public struct GitHubCardRenderOptions: Codable, Equatable, Sendable {
         language: GitHubCardLanguage = .zhHans
     ) {
         self.visibleSources = visibleSources
+        self.availableThirdPartyAgents = availableThirdPartyAgents
+        self.hiddenThirdPartySourceIDs = hiddenThirdPartySourceIDs
         self.hideZeroSources = hideZeroSources
         self.windowDays = Self.clampWindowDays(windowDays)
         self.showAPIValue = showAPIValue
@@ -173,11 +252,20 @@ public struct GitHubCardRenderOptions: Codable, Equatable, Sendable {
         min(max(days, minWindowDays), maxWindowDays)
     }
 
-    /// Ordered non-empty list of selected sources (falls back to all 5 if user somehow cleared every source).
+    /// Ordered non-empty list of selected built-in sources (falls back to all 5 if user somehow cleared every source).
     public var effectiveVisibleSources: [GitHubCardSource] {
         let selected = Set(visibleSources)
         let ordered = GitHubCardSource.allCases.filter { selected.contains($0) }
-        return ordered.isEmpty ? GitHubCardSource.allCases : ordered
+        return ordered.isEmpty && effectiveThirdPartyAgents.isEmpty ? GitHubCardSource.allCases : ordered
+    }
+
+    /// Connected third-party agents that have not been explicitly hidden in GitHub Card settings.
+    public var effectiveThirdPartyAgents: [GitHubCardThirdPartyAgent] {
+        let hidden = Set(hiddenThirdPartySourceIDs)
+        var seen: Set<String> = []
+        return availableThirdPartyAgents.filter { agent in
+            !hidden.contains(agent.id) && seen.insert(agent.id).inserted
+        }
     }
 
     public var clampedWindowDays: Int {
@@ -194,14 +282,17 @@ public struct GitHubCardDailyRecord: Equatable, Sendable {
     public var geminiCLI: Int64
     public var cursor: Int64
     public var antigravity: Int64
+    public var thirdParty: [String: Int64]
     public var estimatedCostUSD: Double?
 
     public var total: Int64 {
+        let thirdPartySum = thirdParty.values.reduce(Int64(0)) { $0 + max(0, $1) }
         let sum = max(0, claudeCode)
             + max(0, codex)
             + max(0, geminiCLI)
             + max(0, cursor)
             + max(0, antigravity)
+            + thirdPartySum
         return sum
     }
 
@@ -212,6 +303,7 @@ public struct GitHubCardDailyRecord: Equatable, Sendable {
         geminiCLI: Int64 = 0,
         cursor: Int64 = 0,
         antigravity: Int64 = 0,
+        thirdParty: [String: Int64] = [:],
         estimatedCostUSD: Double? = nil
     ) {
         self.date = date
@@ -220,6 +312,14 @@ public struct GitHubCardDailyRecord: Equatable, Sendable {
         self.geminiCLI = max(0, geminiCLI)
         self.cursor = max(0, cursor)
         self.antigravity = max(0, antigravity)
+        var cleanedThirdParty: [String: Int64] = [:]
+        for (id, value) in thirdParty where value > 0 {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                cleanedThirdParty[trimmed] = value
+            }
+        }
+        self.thirdParty = cleanedThirdParty
         if let cost = estimatedCostUSD, cost.isFinite, cost > 0 {
             self.estimatedCostUSD = (cost * 10_000).rounded() / 10_000
         } else {
@@ -237,8 +337,18 @@ public struct GitHubCardDailyRecord: Equatable, Sendable {
         }
     }
 
+    public func tokens(forThirdParty id: String) -> Int64 {
+        max(0, thirdParty[id] ?? 0)
+    }
+
     public func total(for sources: [GitHubCardSource]) -> Int64 {
         sources.reduce(Int64(0)) { $0 + tokens(for: $1) }
+    }
+
+    public func total(for sources: [GitHubCardSource], thirdPartyIDs: [String]) -> Int64 {
+        let builtIn = total(for: sources)
+        let custom = thirdPartyIDs.reduce(Int64(0)) { $0 + tokens(forThirdParty: $1) }
+        return builtIn + custom
     }
 
     public mutating func setTokens(_ value: Int64, for source: GitHubCardSource) {
@@ -252,9 +362,25 @@ public struct GitHubCardDailyRecord: Equatable, Sendable {
         }
     }
 
+    public mutating func setTokens(_ value: Int64, forThirdParty id: String) {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let clamped = max(0, value)
+        if clamped > 0 {
+            thirdParty[trimmed] = clamped
+        } else {
+            thirdParty.removeValue(forKey: trimmed)
+        }
+    }
+
     public mutating func addTokens(_ delta: Int64, for source: GitHubCardSource) {
         guard delta > 0 else { return }
         setTokens(tokens(for: source) + delta, for: source)
+    }
+
+    public mutating func addTokens(_ delta: Int64, forThirdParty id: String) {
+        guard delta > 0 else { return }
+        setTokens(tokens(forThirdParty: id) + delta, forThirdParty: id)
     }
 
     public mutating func addEstimatedCostUSD(_ delta: Double) {
@@ -308,8 +434,9 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
         TimeInterval(clampedAutoPublishIntervalMinutes * 60)
     }
 
-    // Customization Options (backwards-compatible Codable)
+    // v3.4+ Customization Options (backwards-compatible Codable)
     public var visibleSources: [GitHubCardSource]
+    public var hiddenThirdPartySourceIDs: [String]
     public var hideZeroSources: Bool
     public var windowDays: Int
     public var showAPIValue: Bool
@@ -326,6 +453,7 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
         lastPublishedDay: String? = nil,
         lastPublishedAt: Date? = nil,
         visibleSources: [GitHubCardSource] = GitHubCardSource.allCases,
+        hiddenThirdPartySourceIDs: [String] = [],
         hideZeroSources: Bool = false,
         windowDays: Int = GitHubCardRenderOptions.defaultWindowDays,
         showAPIValue: Bool = true,
@@ -341,6 +469,7 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
         self.lastPublishedDay = lastPublishedDay
         self.lastPublishedAt = lastPublishedAt
         self.visibleSources = visibleSources
+        self.hiddenThirdPartySourceIDs = hiddenThirdPartySourceIDs
         self.hideZeroSources = hideZeroSources
         self.windowDays = GitHubCardRenderOptions.clampWindowDays(windowDays)
         self.showAPIValue = showAPIValue
@@ -351,7 +480,7 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case enabled, repository, deviceName, autoPublishDaily, autoPublishIntervalMinutes, lastPublishedDay, lastPublishedAt
-        case visibleSources, hideZeroSources, windowDays, showAPIValue, accentTheme, dailyChartStyle, cardLanguage
+        case visibleSources, hiddenThirdPartySourceIDs, hideZeroSources, windowDays, showAPIValue, accentTheme, dailyChartStyle, cardLanguage
     }
 
     public init(from decoder: Decoder) throws {
@@ -366,7 +495,8 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
         self.lastPublishedDay = try c.decodeIfPresent(String.self, forKey: .lastPublishedDay)
         self.lastPublishedAt = try c.decodeIfPresent(Date.self, forKey: .lastPublishedAt)
         let decodedSources = try c.decodeIfPresent([GitHubCardSource].self, forKey: .visibleSources) ?? GitHubCardSource.allCases
-        self.visibleSources = decodedSources.isEmpty ? GitHubCardSource.allCases : decodedSources
+        self.visibleSources = decodedSources
+        self.hiddenThirdPartySourceIDs = try c.decodeIfPresent([String].self, forKey: .hiddenThirdPartySourceIDs) ?? []
         self.hideZeroSources = try c.decodeIfPresent(Bool.self, forKey: .hideZeroSources) ?? false
         let rawDays = try c.decodeIfPresent(Int.self, forKey: .windowDays) ?? GitHubCardRenderOptions.defaultWindowDays
         self.windowDays = GitHubCardRenderOptions.clampWindowDays(rawDays)
@@ -377,8 +507,14 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
     }
 
     public var renderOptions: GitHubCardRenderOptions {
+        renderOptions(availableThirdPartyAgents: [])
+    }
+
+    public func renderOptions(availableThirdPartyAgents: [GitHubCardThirdPartyAgent]) -> GitHubCardRenderOptions {
         GitHubCardRenderOptions(
             visibleSources: visibleSources,
+            availableThirdPartyAgents: availableThirdPartyAgents,
+            hiddenThirdPartySourceIDs: hiddenThirdPartySourceIDs,
             hideZeroSources: hideZeroSources,
             windowDays: windowDays,
             showAPIValue: showAPIValue,
@@ -389,18 +525,42 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
     }
 
     public func isSourceVisible(_ source: GitHubCardSource) -> Bool {
-        renderOptions.effectiveVisibleSources.contains(source)
+        visibleSources.contains(source)
     }
 
-    public mutating func setSource(_ source: GitHubCardSource, visible: Bool) {
-        var current = Set(renderOptions.effectiveVisibleSources)
+    public func isThirdPartySourceVisible(_ id: String) -> Bool {
+        !hiddenThirdPartySourceIDs.contains(id)
+    }
+
+    public mutating func setSource(
+        _ source: GitHubCardSource,
+        visible: Bool,
+        availableThirdPartyIDs: [String] = []
+    ) {
+        var current = Set(visibleSources)
+        let visibleThirdPartyCount = availableThirdPartyIDs.filter { !hiddenThirdPartySourceIDs.contains($0) }.count
         if visible {
             current.insert(source)
-        } else if current.count > 1 {
+        } else if current.count + visibleThirdPartyCount > 1 {
             // Keep at least one agent selected so cards never render empty
             current.remove(source)
         }
         visibleSources = GitHubCardSource.allCases.filter { current.contains($0) }
+    }
+
+    public mutating func setThirdPartySource(
+        _ id: String,
+        visible: Bool,
+        availableThirdPartyIDs: [String]
+    ) {
+        var hidden = Set(hiddenThirdPartySourceIDs)
+        let visibleThirdPartyCount = availableThirdPartyIDs.filter { !hidden.contains($0) }.count
+        if visible {
+            hidden.remove(id)
+        } else if visibleSources.count + visibleThirdPartyCount > 1 {
+            hidden.insert(id)
+        }
+        hiddenThirdPartySourceIDs = hidden.sorted()
     }
 
     /// Validates `owner/repo` format (alphanumeric, `.`, `_`, `-`).
@@ -430,7 +590,7 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
             }
         }
         let cleaned = out.trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
-        if cleaned.isEmpty { return "Mac" }
+        if cleaned.isEmpty { return "Mac-mini" }
         return String(cleaned.prefix(48))
     }
 
@@ -471,6 +631,7 @@ public struct GitHubCardSummary: Equatable, Sendable {
     public var equivalentAPIValue: Double?
     public var displayCurrency: Currency
     public var perSourceTotals: [GitHubCardSourceTotal]
+    public var customSourceTotals: [GitHubCardCustomSourceTotal]
     public var dailySeries: [GitHubCardDailyPoint]
     public var peakDayDate: String?
     public var peakDayTokens: Int64
@@ -490,6 +651,7 @@ public struct GitHubCardSummary: Equatable, Sendable {
         equivalentAPIValue: Double?,
         displayCurrency: Currency,
         perSourceTotals: [GitHubCardSourceTotal],
+        customSourceTotals: [GitHubCardCustomSourceTotal] = [],
         dailySeries: [GitHubCardDailyPoint],
         peakDayDate: String?,
         peakDayTokens: Int64,
@@ -506,6 +668,7 @@ public struct GitHubCardSummary: Equatable, Sendable {
         self.equivalentAPIValue = equivalentAPIValue
         self.displayCurrency = displayCurrency
         self.perSourceTotals = perSourceTotals
+        self.customSourceTotals = customSourceTotals
         self.dailySeries = dailySeries
         self.peakDayDate = peakDayDate
         self.peakDayTokens = max(0, peakDayTokens)

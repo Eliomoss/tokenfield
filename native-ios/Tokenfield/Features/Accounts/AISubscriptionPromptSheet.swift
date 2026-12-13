@@ -57,12 +57,10 @@ struct AISubscriptionPromptSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Picker("配置方式", selection: $mode) {
-                        ForEach(Mode.allCases) { m in
-                            Text(m.rawValue).tag(m)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                    CohesiveSegmentedBar(
+                        items: Mode.allCases.map { .init($0, title: $0.rawValue) },
+                        selection: $mode
+                    )
 
                     if mode == .quickReset {
                         quickResetCard

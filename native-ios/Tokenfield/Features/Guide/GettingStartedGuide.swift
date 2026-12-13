@@ -297,6 +297,83 @@ struct WelcomeView: View {
         return current == preset.enabledModes
     }
 
+    private func presetFeatureHighlights(for preset: WorkspaceModePreset) -> [String] {
+        switch preset {
+        case .minimal:
+            return ["5 源实时进度与 4 分格菜单栏胶囊", "双弧 5h/7d 额度环与 1:1 热力图", "GitHub 主页卡片 · 零账本打扰"]
+        case .billingFocus:
+            return ["包含核心进度与双弧额度监测", "订阅账本、费用对比与月度账单", "多币种汇率自动换算与备份中心"]
+        default:
+            return ["完整额度监测与订阅账本工作台", "支持 5 源本地日志与 GitHub 卡片", "100% 本地只读，零对话上传"]
+        }
+    }
+
+    @ViewBuilder
+    private func modeVisualPreview(for preset: WorkspaceModePreset) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.04))
+
+            if preset == .minimal {
+                VStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        Capsule().fill(BrandPalette.accent.opacity(0.18)).frame(width: 44, height: 11)
+                            .overlay(Text("Codex·执行").font(.system(size: 6.5, weight: .semibold)).foregroundStyle(BrandPalette.accent))
+                        Capsule().fill(Color.primary.opacity(0.08)).frame(width: 38, height: 11)
+                            .overlay(Text("AGY·工具").font(.system(size: 6.5, weight: .medium)).foregroundStyle(.secondary))
+                        Spacer()
+                    }
+                    HStack(spacing: 8) {
+                        Circle()
+                            .trim(from: 0, to: 0.72)
+                            .stroke(BrandPalette.accent, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: 24, height: 24)
+                            .overlay(Text("72%").font(.system(size: 6.5, weight: .bold)))
+                        VStack(spacing: 2.5) {
+                            ForEach(0..<3, id: \.self) { row in
+                                HStack(spacing: 2.5) {
+                                    ForEach(0..<8, id: \.self) { col in
+                                        let lvl = (row * 5 + col * 3) % 5
+                                        RoundedRectangle(cornerRadius: 1.5)
+                                            .fill(lvl == 0 ? Color.primary.opacity(0.08) : BrandPalette.accent.opacity(0.2 + Double(lvl) * 0.2))
+                                            .frame(width: 6.5, height: 6.5)
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(8)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("¥267 / 月").font(.system(size: 9, weight: .bold)).foregroundStyle(BrandPalette.accent)
+                        Spacer()
+                        Text("多币种账本").font(.system(size: 7.5, weight: .medium)).foregroundStyle(.secondary)
+                    }
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.08))
+                            Capsule().fill(BrandPalette.accent).frame(width: g.size.width * 0.68)
+                        }
+                    }.frame(height: 5)
+                    HStack(alignment: .bottom, spacing: 4) {
+                        ForEach([0.4, 0.75, 0.55, 0.9, 0.62, 0.48], id: \.self) { h in
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(BrandPalette.accent.opacity(0.35 + h * 0.5))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 16 * h)
+                        }
+                    }
+                }
+                .padding(8)
+            }
+        }
+        .frame(height: 62)
+    }
+
     private var modeSelectionStep: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
@@ -350,30 +427,56 @@ struct WelcomeView: View {
             }
             #endif
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 ForEach(WorkspaceModePreset.allCases) { preset in
                     let active = isPresetActive(preset)
                     Button {
                         applyPreset(preset)
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(preset.title)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(active ? BrandPalette.accent : .primary)
+                        VStack(alignment: .leading, spacing: 8) {
+                            modeVisualPreview(for: preset)
+
+                            HStack(spacing: 6) {
+                                Text(preset.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(active ? BrandPalette.accent : .primary)
+                                Spacer(minLength: 4)
+                                Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                                    .font(.caption)
+                                    .foregroundStyle(active ? BrandPalette.accent : Color.secondary.opacity(0.4))
+                            }
+
                             Text(preset.caption)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .continuumGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous), interactive: true)
-                        .overlay {
-                            if active {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(BrandPalette.accent.opacity(0.45), lineWidth: 1.2)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(presetFeatureHighlights(for: preset), id: \.self) { feat in
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 8.5, weight: .bold))
+                                            .foregroundStyle(active ? BrandPalette.accent : .secondary)
+                                        Text(LocalizedStringKey(feat))
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
                             }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            active ? BrandPalette.accent.opacity(0.08) : Color.primary.opacity(0.035),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(
+                                    active ? BrandPalette.accent.opacity(0.55) : Color.primary.opacity(0.08),
+                                    lineWidth: active ? 1.3 : 0.8
+                                )
                         }
                     }
                     .buttonStyle(.plain)

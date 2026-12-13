@@ -15,13 +15,7 @@ enum HostAppActivator {
     ]
 
     static func displayTargetName(for source: DevTaskSource) -> String {
-        switch source {
-        case .antigravity: return "Antigravity"
-        case .codex: return "Codex"
-        case .claudeCode: return "Claude Code"
-        case .geminiCLI: return "Gemini CLI"
-        case .cursor: return "Cursor"
-        }
+        source.displayName
     }
 
     /// Activates the best matching running application for the given agent source.
@@ -56,6 +50,8 @@ enum HostAppActivator {
                 $0.bundleIdentifier == "com.todesktop.230313mzl4w4u92"
                     || ($0.localizedName?.localizedCaseInsensitiveContains("cursor") == true)
             })
+        case .thirdParty:
+            return false
         }
 
         guard let app = targetApp else { return false }
@@ -90,6 +86,8 @@ enum HostAppActivator {
             return terminalBundleIDs.contains { $0.lowercased() == bid }
         case .cursor:
             return bid == "com.todesktop.230313mzl4w4u92" || name.contains("cursor")
+        case .thirdParty:
+            return false
         }
     }
 

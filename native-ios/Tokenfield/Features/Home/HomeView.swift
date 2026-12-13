@@ -20,6 +20,7 @@ struct HomeView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isPageActive) private var isPageActive
     @State private var sheet: HomeSheet?
     @State private var selectedAccountID: Int?
     @State private var feedback: String?
@@ -37,29 +38,47 @@ struct HomeView: View {
     var onShowTrends: (() -> Void)? = nil
     var onShowDispatch: (() -> Void)? = nil
 
-    private var focus: Account? {
-        if let selectedAccountID, let account = store.accounts.first(where: { $0.id == selectedAccountID }) { return account }
-        return store.accounts.filter { $0.billing == .subscription }.sorted {
-            $0.monthlyCost == $1.monthlyCost ? $0.id < $1.id : $0.monthlyCost > $1.monthlyCost
-        }.first ?? store.accounts.first
+    private struct LedgerReadout {
+        let backup: Backup
+        let catalog: Catalog
+        let focus: Account?
+        let spend: SpendPresentation?
+        let todayCount: Int
+        let events: [TimelineEvent]
+    }
+
+    private struct LedgerRefresh: Equatable {
+        let now: Date
+        let enabled: Bool
+        let selectedAccountID: Int?
     }
 
     var body: some View {
         Group {
+            #if os(macOS)
+            PageTimeline(interval: 60) { now in
+                PageSnapshot(refreshID: LedgerRefresh(now: now, enabled: billingPlanningEnabled, selectedAccountID: selectedAccountID)) {
+                    ledgerReadout(now: now)
+                } content: { ledger in
+                    overviewStage(now: now, ledger: ledger)
+                }
+            }
+            #else
             if billingPlanningEnabled {
                 TimelineView(.periodic(from: .now, by: 60)) { context in
-                    overviewStage(now: context.date)
+                    overviewStage(now: context.date, ledger: ledgerReadout(now: context.date))
                 }
             } else {
-                overviewStage(now: Date())
+                overviewStage(now: Date(), ledger: nil)
             }
+            #endif
         }
-        .localizedNavigationTitle("概览").nativeInlineTitle()
         #if os(macOS)
         .navigationDestination(isPresented: $showingBackupImport) {
             BackupCenterView(openImportOnAppear: true)
         }
         #else
+        .localizedNavigationTitle("概览").nativeInlineTitle()
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 if billingPlanningEnabled {
@@ -97,16 +116,44 @@ struct HomeView: View {
                 }.nativeEditorSize(height: 740)
             }
         }
-        .onDisappear { feedbackTask?.cancel(); feedback = nil }
+        .onChange(of: isPageActive) { _, active in
+            if !active { clearFeedback() }
+        }
+        .onDisappear { clearFeedback() }
+    }
+
+    private func clearFeedback() {
+        feedbackTask?.cancel()
+        feedback = nil
+    }
+
+    private func ledgerReadout(now: Date) -> LedgerReadout? {
+        guard billingPlanningEnabled else { return nil }
+        let backup = store.backup
+        let catalog = store.catalog
+        let selected = backup.accounts.first { $0.id == selectedAccountID }
+        let subscription = backup.accounts.lazy.filter { $0.billing == .subscription }.min {
+            $0.monthlyCost == $1.monthlyCost ? $0.id < $1.id : $0.monthlyCost > $1.monthlyCost
+        }
+        let day = DateCodec.day(now)
+        let today = backup.usage.lazy.filter { $0.day == day }.reduce(0) { partial, item in
+            let sum = partial.addingReportingOverflow(item.count)
+            return sum.overflow ? Int.max : sum.partialValue
+        }
+        return LedgerReadout(
+            backup: backup, catalog: catalog, focus: selected ?? subscription ?? backup.accounts.first,
+            spend: backup.accounts.isEmpty ? nil : SpendPresentation(backup: backup, catalog: catalog),
+            todayCount: today, events: Schedule.timeline(accounts: backup.accounts, expiries: backup.expiries, now: now)
+        )
     }
 
     @ViewBuilder
-    private func overviewStage(now: Date) -> some View {
+    private func overviewStage(now: Date, ledger: LedgerReadout?) -> some View {
         #if os(macOS)
         ContinuumPageShell(
             eyebrow: "WORKSPACE · OVERVIEW",
             title: "概览",
-            subtitle: macSubtitle
+            subtitle: macSubtitle(spend: ledger?.spend)
         ) {
             Button { sheet = .guide } label: {
                 Label("指南", systemImage: "book.closed")
@@ -122,49 +169,41 @@ struct HomeView: View {
                 .accessibilityIdentifier("home.add-account")
             }
         } content: { width in
-            pageContent(now: now, width: width)
+            pageContent(now: now, width: width, ledger: ledger)
         }
         #else
         ExperiencePage { width in
-            pageContent(now: now, width: width)
+            pageContent(now: now, width: width, ledger: ledger)
         }
         #endif
     }
 
     #if os(macOS)
-    private var macSubtitle: String {
+    private func macSubtitle(spend: SpendPresentation?) -> String {
         let count = max(1, agentVisibility.enabledSources.count)
         guard billingPlanningEnabled else {
             return "实时监测 \(count) 个智能体与近 12 周消耗热力图"
         }
-        let spend = SpendPresentation(backup: store.backup, catalog: store.catalog)
-        if store.accounts.isEmpty {
+        guard let spend else {
             return "实时监测 \(count) 个智能体 · 订阅账本已开启"
         }
         return "实时监测 \(count) 个智能体 · 本月估算支出 \(spend.totalMoney)"
     }
     #endif
 
-    private func pageContent(now: Date, width: CGFloat) -> some View {
+    private func pageContent(now: Date, width: CGFloat, ledger: LedgerReadout?) -> some View {
         VStack(alignment: .leading, spacing: 24) {
             if let onShowCodex {
                 HomeWorkspace(now: now, width: width, onOpenQuota: onShowCodex,
                               onOpenTrends: onShowTrends, onOpenDispatch: onShowDispatch)
             }
-            if billingPlanningEnabled {
+            if let ledger {
                 HStack {
                     Text("订阅账本")
                         .font(.title3.weight(.bold))
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Button { sheet = .aiPrompt } label: {
-                        Label("AI 提示词导入", systemImage: "sparkles")
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(BrandPalette.accent)
-                    .padding(.trailing, store.accounts.isEmpty ? 0 : 12)
-                    if !store.accounts.isEmpty {
+                    if !ledger.backup.accounts.isEmpty {
                         Button(action: onShowReport) {
                             HStack(spacing: 4) {
                                 Text("查看月报")
@@ -177,31 +216,33 @@ struct HomeView: View {
                         .accessibilityIdentifier("home.report")
                     }
                 }
-                if let account = focus {
-                    overview(compact: width < 720 || typeSize.isAccessibilitySize)
+                if let account = ledger.focus, let spend = ledger.spend {
+                    overview(spend: spend, accountCount: ledger.backup.accounts.count, today: ledger.todayCount,
+                             compact: width < 720 || typeSize.isAccessibilitySize)
                         .continuumScrollBand()
-                    AdaptiveColumns(wide: width >= 720 && !typeSize.isAccessibilitySize) {
+                    AdaptiveColumns(wide: width >= 720 && !typeSize.isAccessibilitySize, width: width) {
                         VStack(spacing: 20) {
-                            if store.accounts.count > 1 { serviceSwitcher }
-                            FocusAccountCard(account: account, now: now, edit: { sheet = .account(account) }, onFeedback: showFeedback)
+                            if ledger.backup.accounts.count > 1 { serviceSwitcher(ledger) }
+                            FocusAccountCard(account: account, backup: ledger.backup, catalog: ledger.catalog, now: now,
+                                             edit: { sheet = .account(account) }, onFeedback: showFeedback)
                                 .id(account.id)
                                 .transition(TokenfieldMotion.stageTransition(forward: true, reduceMotion: reduceMotion))
                                 .continuumScrollBand()
                             #if os(iOS)
                             recentUsageCard
                             #endif
-                            otherAccounts
+                            otherAccounts(ledger)
                                 .continuumScrollBand()
                         }
                         .animation(TokenfieldMotion.interactive(reduceMotion: reduceMotion), value: account.id)
                     } trailing: {
                         VStack(spacing: 20) {
-                            timeline(now: now)
+                            timeline(ledger, now: now)
                                 .continuumScrollBand()
-                            spendCard
+                            spendCard(spend)
                                 .continuumScrollBand()
-                            if store.usage.isEmpty { gettingStarted.continuumScrollBand() }
-                            completedExpiries
+                            if ledger.backup.usage.isEmpty { gettingStarted(ledger.backup).continuumScrollBand() }
+                            completedExpiries(ledger.backup.expiries)
                         }
                     }
                 } else {
@@ -209,17 +250,17 @@ struct HomeView: View {
                     MacEmptyLedger(onAdd: { sheet = .account(.blank(catalog: store.catalog)) },
                                    onCompare: onShowCompare, onImport: { showingBackupImport = true })
                         .continuumScrollBand()
-                    timeline(now: now)
+                    timeline(ledger, now: now)
                         .continuumScrollBand()
-                    completedExpiries
+                    completedExpiries(ledger.backup.expiries)
                     #else
                     AdaptiveColumns(wide: width >= 720 && !typeSize.isAccessibilitySize) {
                         VStack(spacing: 20) { emptyCard }
                     } trailing: {
                         VStack(spacing: 20) {
-                            gettingStarted
-                            timeline(now: now)
-                            completedExpiries
+                            gettingStarted(ledger.backup)
+                            timeline(ledger, now: now)
+                            completedExpiries(ledger.backup.expiries)
                         }
                     }
                     #endif
@@ -246,19 +287,14 @@ struct HomeView: View {
     }
     #endif
 
-    private func overview(compact: Bool) -> some View {
-        let spend = SpendPresentation(backup: store.backup, catalog: store.catalog)
-        let today = store.usage.filter { $0.day == DateCodec.day(Date()) }.reduce(0) { partial, item in
-            let sum = partial.addingReportingOverflow(item.count)
-            return sum.overflow ? Int.max : sum.partialValue
-        }
-        return ContinuumCard(padding: 20, cornerRadius: 20) {
+    private func overview(spend: SpendPresentation, accountCount: Int, today: Int, compact: Bool) -> some View {
+        ContinuumCard(padding: 20, cornerRadius: 20) {
             if compact {
                 VStack(alignment: .leading, spacing: 14) {
                     overviewAmount(spend)
                     Divider()
                     HStack {
-                        Label("\(store.accounts.count) 个服务", systemImage: "rectangle.stack")
+                        Label("\(accountCount) 个服务", systemImage: "rectangle.stack")
                         Spacer()
                         Text("今天记下 \(today) 次").monospacedDigit().modifier(NativeNumericFeedback())
                     }
@@ -270,7 +306,7 @@ struct HomeView: View {
                     overviewAmount(spend)
                     Spacer(minLength: 16)
                     HStack(spacing: 22) {
-                        SummaryMetric(title: "正在管理", value: "\(store.accounts.count) 个服务", symbol: "rectangle.stack")
+                        SummaryMetric(title: "正在管理", value: "\(accountCount) 个服务", symbol: "rectangle.stack")
                             .frame(width: 136)
                         Rectangle()
                             .fill(Color.primary.opacity(0.09))
@@ -295,19 +331,19 @@ struct HomeView: View {
         }
     }
 
-    private var serviceSwitcher: some View {
+    private func serviceSwitcher(_ ledger: LedgerReadout) -> some View {
         #if os(macOS)
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(store.accounts) { account in
-                    let isSelected = focus?.id == account.id
+                ForEach(ledger.backup.accounts) { account in
+                    let isSelected = ledger.focus?.id == account.id
                     Button {
                         withAnimation(TokenfieldMotion.interactive(reduceMotion: reduceMotion)) {
                             selectedAccountID = account.id
                         }
                     } label: {
                         HStack(spacing: 7) {
-                            ProviderBadge(provider: store.catalog.provider(account.provider), size: 20)
+                            ProviderBadge(provider: ledger.catalog.provider(account.provider), size: 20)
                             Text(account.name)
                                 .font(.subheadline.weight(isSelected ? .semibold : .medium))
                                 .lineLimit(1)
@@ -337,25 +373,25 @@ struct HomeView: View {
         HStack {
             Text("记录到哪个服务").font(.headline)
             Spacer()
-            Picker("切换服务", selection: Binding(get: { focus?.id ?? 0 }, set: { next in
+            Picker("切换服务", selection: Binding(get: { ledger.focus?.id ?? 0 }, set: { next in
                 withAnimation(TokenfieldMotion.interactive(reduceMotion: reduceMotion)) { selectedAccountID = next }
             })) {
-                ForEach(store.accounts) { Text($0.name).tag($0.id) }
+                ForEach(ledger.backup.accounts) { Text($0.name).tag($0.id) }
             }.pickerStyle(.menu).labelsHidden().frame(minHeight: 44).accessibilityIdentifier("home.service-switcher")
         }.padding(.horizontal, 4)
         #endif
     }
 
-    private var gettingStarted: some View {
+    private func gettingStarted(_ backup: Backup) -> some View {
         ContinuumCard {
             HStack {
                 SectionHeading(title: "开始使用", subtitle: "添加、记录，再查看月报")
                 Button { sheet = .guide } label: { Image(systemName: "arrow.up.right") }
                     .frame(minWidth: 36, minHeight: 36).accessibilityLabel("查看使用指南")
             }
-            NumberedGuideRow(number: 1, title: "添加服务", detail: "选择你在用的 AI，核对实际费用。", complete: !store.accounts.isEmpty)
-            NumberedGuideRow(number: 2, title: "记一次用量", detail: "用完点一下用途，记错可以撤销。", complete: !store.usage.isEmpty)
-            NumberedGuideRow(number: 3, title: "看看本月花费", detail: "月报会自动汇总，月底可以保存。", complete: !store.statements.isEmpty)
+            NumberedGuideRow(number: 1, title: "添加服务", detail: "选择你在用的 AI，核对实际费用。", complete: !backup.accounts.isEmpty)
+            NumberedGuideRow(number: 2, title: "记一次用量", detail: "用完点一下用途，记错可以撤销。", complete: !backup.usage.isEmpty)
+            NumberedGuideRow(number: 3, title: "看看本月花费", detail: "月报会自动汇总，月底可以保存。", complete: !backup.statements.isEmpty)
         }
     }
 
@@ -398,15 +434,15 @@ struct HomeView: View {
     }
     #endif
 
-    @ViewBuilder private var otherAccounts: some View {
-        let others = store.accounts.filter { $0.id != focus?.id }
+    @ViewBuilder private func otherAccounts(_ ledger: LedgerReadout) -> some View {
+        let others = ledger.backup.accounts.filter { $0.id != ledger.focus?.id }
         if !others.isEmpty {
             ContinuumCard {
                 NativeSectionTitle(title: "其他 AI")
                 ForEach(others) { account in
                     Button { sheet = .account(account) } label: {
                         HStack(spacing: 12) {
-                            ProviderBadge(provider: store.catalog.provider(account.provider))
+                            ProviderBadge(provider: ledger.catalog.provider(account.provider))
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(account.name).font(.headline)
                                 Text(LocalizedStringKey(account.billing.label)).font(.caption).foregroundStyle(.secondary)
@@ -416,10 +452,10 @@ struct HomeView: View {
                             }
                             Spacer(minLength: 8)
                             VStack(alignment: .trailing, spacing: 2) {
-                                Text(NativeFormat.convertedMoney(account.monthlyCost, currency: account.currency, settings: store.settings))
+                                Text(NativeFormat.convertedMoney(account.monthlyCost, currency: account.currency, settings: ledger.backup.settings))
                                     .font(.subheadline.weight(.semibold))
                                     .monospacedDigit()
-                                if account.currency != store.settings.displayCurrency {
+                                if account.currency != ledger.backup.settings.displayCurrency {
                                     Text(NativeFormat.money(account.monthlyCost, currency: account.currency))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
@@ -442,8 +478,7 @@ struct HomeView: View {
         }
     }
 
-    private var spendCard: some View {
-        let spend = SpendPresentation(backup: store.backup, catalog: store.catalog)
+    private func spendCard(_ spend: SpendPresentation) -> some View {
         let slices = spend.slices
         return Button(action: onShowReport) {
             ContinuumCard(interactive: true) {
@@ -480,14 +515,13 @@ struct HomeView: View {
         .accessibilityIdentifier("home.spend-breakdown")
     }
 
-    @ViewBuilder private func timeline(now: Date) -> some View {
-        let events = Schedule.timeline(accounts: store.accounts, expiries: store.expiries, now: now)
-        let overdue = events.filter { $0.kind == .expiry && $0.date <= now }
-        let upcoming = events.filter { $0.date > now }
+    @ViewBuilder private func timeline(_ ledger: LedgerReadout, now: Date) -> some View {
+        let overdue = ledger.events.filter { $0.kind == .expiry && $0.date <= now }
+        let upcoming = ledger.events.filter { $0.date > now }
         if !overdue.isEmpty {
             ContinuumCard {
                 NativeSectionTitle(title: "已过期")
-                ForEach(overdue) { event in eventRow(event, now: now) }
+                ForEach(overdue) { event in eventRow(event, now: now, remindHours: ledger.backup.settings.remindHours) }
             }
         }
         ContinuumCard {
@@ -501,13 +535,13 @@ struct HomeView: View {
                 Text("暂时没有即将到来的事项。可以添加重置券、免费试用或赠送额度。")
                     .font(.subheadline).foregroundStyle(.secondary)
             } else {
-                ForEach(upcoming.prefix(8)) { event in eventRow(event, now: now) }
+                ForEach(upcoming.prefix(8)) { event in eventRow(event, now: now, remindHours: ledger.backup.settings.remindHours) }
             }
         }
     }
 
-    private func eventRow(_ event: TimelineEvent, now: Date) -> some View {
-        let urgent = event.kind != .reset && event.date.timeIntervalSince(now) < store.settings.remindHours * 3600
+    private func eventRow(_ event: TimelineEvent, now: Date, remindHours: Double) -> some View {
+        let urgent = event.kind != .reset && event.date.timeIntervalSince(now) < remindHours * 3600
         return Button { open(event) } label: {
             HStack(alignment: .center, spacing: 12) {
                 ZStack {
@@ -541,8 +575,8 @@ struct HomeView: View {
         .accessibilityIdentifier("home.event.\(event.id)")
     }
 
-    @ViewBuilder private var completedExpiries: some View {
-        let completed = store.expiries.filter(\.done)
+    @ViewBuilder private func completedExpiries(_ expiries: [Expiry]) -> some View {
+        let completed = expiries.filter(\.done)
         if !completed.isEmpty {
             ContinuumCard {
                 DisclosureGroup("已完成到期项（\(completed.count)）") {
@@ -573,17 +607,16 @@ struct HomeView: View {
 private struct FocusAccountCard: View {
     @Environment(AppStore.self) private var store
     let account: Account
+    let backup: Backup
+    let catalog: Catalog
     let now: Date
     let edit: () -> Void
     let onFeedback: (String) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var report: ValueReport {
-        Finance.valueReport(account: account, usage: store.usage, settings: store.settings,
-                            model: store.catalog.models.first { $0.id == account.modelId }, now: now)
-    }
     private var todayCount: Int {
-        store.usage.filter { $0.accountId == account.id && $0.day == DateCodec.day(now) }.reduce(0) {
+        let day = DateCodec.day(now)
+        return backup.usage.lazy.filter { $0.accountId == account.id && $0.day == day }.reduce(0) {
             let (sum, overflow) = $0.addingReportingOverflow($1.count)
             return overflow ? Int.max : sum
         }
@@ -593,10 +626,10 @@ private struct FocusAccountCard: View {
         ContinuumCard {
             Button(action: edit) {
                 HStack(spacing: 12) {
-                    ProviderBadge(provider: store.catalog.provider(account.provider), size: 46)
+                    ProviderBadge(provider: catalog.provider(account.provider), size: 46)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(account.name).font(.title3.weight(.bold))
-                        Text(store.catalog.plans.first { $0.id == account.planId }?.name ?? account.billing.label)
+                        Text(catalog.plans.first { $0.id == account.planId }?.name ?? account.billing.label)
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
@@ -694,6 +727,8 @@ private struct FocusAccountCard: View {
     }
 
     @ViewBuilder private var valueSection: some View {
+        let report = Finance.valueReport(account: account, usage: backup.usage, settings: backup.settings,
+                                         model: catalog.models.first { $0.id == account.modelId }, now: now)
         HStack {
             Text("这个周期用得值不值").font(.subheadline.weight(.medium))
             Spacer(minLength: 8)
@@ -703,22 +738,22 @@ private struct FocusAccountCard: View {
             Text(account.modelId == nil ? "编辑账号选择一个对照的 API 模型，就能估算同样用量按量付费要多少钱。" : "每次用完点一下上面的按钮，用几天就能估算会员值不值。")
                 .font(.subheadline).foregroundStyle(.secondary)
         } else {
-            Text(NativeFormat.displayMoney(cny: report.apiEquivalent, settings: store.settings)).font(.title.bold()).monospacedDigit().modifier(NativeNumericFeedback())
-            Text("预计按量付费等价 · 会员 \(NativeFormat.displayMoney(cny: report.fee, settings: store.settings))").font(.caption).foregroundStyle(.secondary)
+            Text(NativeFormat.displayMoney(cny: report.apiEquivalent, settings: backup.settings)).font(.title.bold()).monospacedDigit().modifier(NativeNumericFeedback())
+            Text("预计按量付费等价 · 会员 \(NativeFormat.displayMoney(cny: report.fee, settings: backup.settings))").font(.caption).foregroundStyle(.secondary)
             if let progress = NativeFormat.progressValue(numerator: report.apiEquivalent, denominator: report.fee) {
                 ProgressView(value: progress)
                     .tint(report.verdict == .great ? .green : BrandPalette.accent)
                     .animation(TokenfieldMotion.meter(reduceMotion: reduceMotion), value: progress)
             }
-            Text(verdictText).font(.subheadline).foregroundStyle(.secondary)
+            Text(verdictText(report.verdict)).font(.subheadline).foregroundStyle(.secondary)
             if report.limitDays > 0 {
                 Text("这周期有 \(report.limitDays) 天碰到了上限。").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
 
-    private var verdictText: String {
-        switch report.verdict {
+    private func verdictText(_ verdict: Verdict) -> String {
+        switch verdict {
         case .great: return "按目前用量，会员比按量付费划算。"
         case .ok: return "用到月费的一半以上了，再多用点就回本。"
         case .low: return "按目前用量，换成按量付费会更省。"

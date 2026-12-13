@@ -11,6 +11,7 @@ final class TelemetryHub {
     private(set) var progress: DevLiveProgressSnapshot
     private(set) var connectedSources: [DevTaskSource] = []
     private(set) var connectedSourcesLabel: String = ""
+    private(set) var thirdPartyReports: [AgentBridgeReport] = []
 
     init() {
         self.progress = DevLiveProgressSnapshot.make(
@@ -36,6 +37,7 @@ final class TelemetryHub {
         geminiCLIConnected: Bool = false,
         cursorSnapshot: ExternalAgentMonitorSnapshot? = nil,
         cursorConnected: Bool = false,
+        thirdPartyReports: [AgentBridgeReport] = [],
         accountUsage: SharedUsageSummary,
         now: Date = Date()
     ) -> DevLiveProgressSnapshot {
@@ -50,11 +52,15 @@ final class TelemetryHub {
             geminiCLIConnected: geminiCLIConnected,
             cursorSnapshot: cursorSnapshot,
             cursorConnected: cursorConnected,
+            thirdPartySessions: thirdPartyReports.flatMap(\.sessions),
             accountUsage: accountUsage,
             now: now
         )
-        if next != progress {
+        if next != progress || self.thirdPartyReports != thirdPartyReports {
             progress = next
+        }
+        if self.thirdPartyReports != thirdPartyReports {
+            self.thirdPartyReports = thirdPartyReports
         }
 
         var sources: [DevTaskSource] = []
@@ -63,10 +69,12 @@ final class TelemetryHub {
         if claudeCodeConnected { sources.append(.claudeCode) }
         if geminiCLIConnected { sources.append(.geminiCLI) }
         if cursorConnected { sources.append(.cursor) }
+        sources.append(contentsOf: thirdPartyReports.map(\.source))
         if sources != connectedSources {
             connectedSources = sources
-            connectedSourcesLabel = sources.map(\.displayName).joined(separator: " · ")
         }
+        let label = sources.map(\.displayName).joined(separator: " · ")
+        if label != connectedSourcesLabel { connectedSourcesLabel = label }
         return next
     }
 }

@@ -105,10 +105,11 @@ final class FolderSyncService {
                     try Self.access(bookmark) { try FolderSyncExchange(folder: $0, writer: writer).read() }
                 }.value
                 guard generation == epoch, store.canSynchronize, store.cloudAccountID == nil else { return }
-                try store.mergeCloudOperations(remote.operations)
-                sharedUsage = localUsage.merging(remote.usage)
+                guard try await store.mergeFolderOperations(remote.operations, isConnected: { generation == epoch }) else { return }
+                let mergedUsage = localUsage.merging(remote.usage)
+                if mergedUsage != sharedUsage { sharedUsage = mergedUsage }
                 await refreshLocalUsage()
-                guard generation == epoch else { return }
+                guard generation == epoch, store.canSynchronize, store.cloudAccountID == nil else { return }
                 let revision = store.revision
                 let operations = store.syncOperations
                 let usage = localUsage
@@ -134,7 +135,8 @@ final class FolderSyncService {
         lastUsageCheck = Date()
         guard let policy = try? await DispatchReader().usage() else { return }
         localUsage = localUsage.merging(policy.sharedSummary)
-        sharedUsage = sharedUsage.merging(localUsage)
+        let mergedUsage = sharedUsage.merging(localUsage)
+        if mergedUsage != sharedUsage { sharedUsage = mergedUsage }
         #endif
     }
 

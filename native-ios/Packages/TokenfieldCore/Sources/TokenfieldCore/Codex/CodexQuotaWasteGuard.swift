@@ -75,23 +75,23 @@ public enum CodexQuotaWasteGuard {
         sentKeys: Set<String>,
         policy: Policy = .init()
     ) -> [Alert] {
-        guard let weekly,
+        guard let weekly, let weeklyReset = weekly.resetsAt,
               let weeklyRemaining = weekly.remainingPercent(at: now),
               weeklyRemaining > 0 else { return [] }
 
-        let weeklyTimeLeft = weekly.resetsAt.timeIntervalSince(now)
+        let weeklyTimeLeft = weeklyReset.timeIntervalSince(now)
         guard weeklyTimeLeft > 10 * 60, weeklyTimeLeft <= 366 * 86_400 else { return [] }
 
         // Bucket reset timestamp to the nearest hour so minor jitter in reported reset timestamps shares one dedupe key.
-        let weeklyEpochHour = Int64((weekly.resetsAt.timeIntervalSince1970 / 3600).rounded())
+        let weeklyEpochHour = Int64((weeklyReset.timeIntervalSince1970 / 3600).rounded())
         var alerts: [Alert] = []
 
         // Rule 1: Both weekly and 5h windows are close to resetting with unused quota left.
-        if let fiveHour,
+        if let fiveHour, let fiveHourReset = fiveHour.resetsAt,
            let fiveHourRemaining = fiveHour.remainingPercent(at: now),
            fiveHourRemaining >= policy.dualMinFiveHourRemaining,
            weeklyRemaining >= policy.dualMinWeeklyRemaining {
-            let fiveHourTimeLeft = fiveHour.resetsAt.timeIntervalSince(now)
+            let fiveHourTimeLeft = fiveHourReset.timeIntervalSince(now)
             if fiveHourTimeLeft > 5 * 60,
                fiveHourTimeLeft <= policy.dualFiveHourHorizon,
                weeklyTimeLeft <= policy.dualWeeklyHorizon {

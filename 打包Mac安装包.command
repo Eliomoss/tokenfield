@@ -63,9 +63,9 @@ print '正在构建旧版本卸载助手…'
 macOS 14 或更新版本，仅支持 Apple 芯片（Apple Silicon / arm64）。
 
 核心功能
-- 五源 AI 编程助手实时进度与菜单栏灵动胶囊：支持 Antigravity、Codex、Claude Code、Gemini CLI 与 Cursor，绝不保存聊天正文或源码。
-- 统一 5h / 7d 双弧额度环与桌面小组件：支持低位提醒、防浪费提醒与恢复通知。
-- GitHub 主页每日 Token 双卡片（默认关闭）：纯本地静态渲染明暗 SVG，支持自定义展示 Agent / 天数 / 配色 / 样式、一键导出 @2x 高清 PNG 分享图与只读 Git 连通测试。
+- 五源内置 + 第三方 Agent 实时进度与菜单栏灵动胶囊：支持 Antigravity、Codex、Claude Code、Gemini CLI、Cursor 及本机只读桥接（~/.tokenfield/agent-bridge/），支持空闲自动隐藏与自定义简称，绝不保存聊天正文或源码。
+- 统一 5h / 7d 双弧额度环与近 12 周热力图：支持低位提醒、防浪费提醒与双窗口恢复通知。
+- GitHub 主页每日 Token 双卡片（默认关闭）：纯本地静态渲染明暗 SVG，支持内置与第三方 Agent、自定义天数 / 配色 / 样式、一键导出 @2x 高清 PNG 分享图与只读 Git 连通测试。
 - 原生中/英双语界面、多币种订阅账本与本地备份恢复中心。
 
 首次打开

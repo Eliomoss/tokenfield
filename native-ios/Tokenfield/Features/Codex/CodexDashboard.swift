@@ -9,6 +9,7 @@ private enum LiveSourceFilter: String, CaseIterable {
     case claudeCode = "claudeCode"
     case geminiCLI = "geminiCLI"
     case cursor = "cursor"
+    case thirdParty
 }
 
 struct CodexDashboard: View {
@@ -18,6 +19,7 @@ struct CodexDashboard: View {
     @Environment(ClaudeCodeMonitorStore.self) private var claudeCode
     @Environment(GeminiCLIMonitorStore.self) private var geminiCLI
     @Environment(CursorMonitorStore.self) private var cursorMonitor
+    @Environment(AgentBridgeMonitorStore.self) private var agentBridge
     @Environment(TelemetryHub.self) private var telemetryHub
     @Environment(AgentVisibilityPreferences.self) private var agentVisibility
     @Environment(DynamicIslandPreferences.self) private var islandPreferences
@@ -26,6 +28,7 @@ struct CodexDashboard: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isPageActive) private var isPageActive
     @State private var selectedID: String?
     @State private var showingQuotaAlerts = false
     @State private var showingAIPromptImport = false
@@ -60,14 +63,6 @@ struct CodexDashboard: View {
                         .id("codex.top")
 
                         Spacer(minLength: 8)
-
-                        Button {
-                            islandPreferences.previewIsland()
-                        } label: {
-                            Label(islandPreferences.isNativeActive ? "预览灵动胶囊" : "启用灵动胶囊", systemImage: "sparkles.rectangle.stack")
-                        }
-                        .buttonStyle(ContinuumGlassButtonStyle(prominent: !islandPreferences.isNativeActive))
-                        .accessibilityIdentifier("codex.island-preview")
                     }
 
                     ZStack(alignment: .topLeading) {
@@ -76,23 +71,26 @@ struct CodexDashboard: View {
                                 .id("pane.trends")
                                 .transition(TokenfieldMotion.paneTransition(forward: true, reduceMotion: reduceMotion))
                         } else {
-                            realtimeContent(width: width)
-                                .id("pane.realtime")
-                                .transition(TokenfieldMotion.paneTransition(forward: false, reduceMotion: reduceMotion))
+                            PageSnapshot(refreshID: sourceFilter, read: realtimeReadout) { readout in
+                                realtimeContent(width: width, readout: readout)
+                            }
+                            .id("pane.realtime")
+                            .transition(TokenfieldMotion.paneTransition(forward: false, reduceMotion: reduceMotion))
                         }
                     }
                     .animation(TokenfieldMotion.page(reduceMotion: reduceMotion), value: selectedPane)
                 }
             }
             .onChange(of: focusRequest) { _, _ in presentRequestedDestination(proxy) }
-            .task { presentRequestedDestination(proxy) }
+            .onChange(of: isPageActive, initial: true) { _, active in
+                if active { presentRequestedDestination(proxy) }
+                else { showingQuotaAlerts = false }
+            }
             .onChange(of: alertsRequest) { _, _ in presentRequestedDestination(proxy) }
             .onChange(of: trendsRequest) { _, _ in presentRequestedDestination(proxy) }
         }
-        .localizedNavigationTitle("实时进度")
         .accessibilityIdentifier("codex.dashboard")
         .sheet(isPresented: $showingQuotaAlerts) { CodexQuotaAlertSettingsView() }
-        .sheet(isPresented: $showingAIPromptImport) { AISubscriptionPromptSheet() }
         .sheet(item: $editingAccount) { AccountEditor(account: $0) }
         .onChange(of: showingQuotaAlerts) { _, visible in notifications.codexNavigation.alertsSheetVisible = visible }
         .onDisappear { notifications.codexNavigation.alertsSheetVisible = false }
@@ -100,28 +98,30 @@ struct CodexDashboard: View {
 
     private var connectionSubtitle: String {
         var sources: [String] = []
-        if antigravity.hasHealthyLog { sources.append("Antigravity") }
-        if monitor.hasHealthyLog { sources.append("Codex") }
-        if claudeCode.hasHealthyLog { sources.append("Claude Code") }
+        if agentVisibility.isEnabled(.antigravity), antigravity.hasHealthyLog { sources.append("Antigravity") }
+        if agentVisibility.isEnabled(.codex), monitor.hasHealthyLog { sources.append("Codex") }
+        if agentVisibility.isEnabled(.claudeCode), claudeCode.hasHealthyLog { sources.append("Claude Code") }
+        if agentVisibility.isEnabled(.geminiCLI), geminiCLI.hasHealthyLog { sources.append("Gemini CLI") }
+        if agentVisibility.isEnabled(.cursor), cursorMonitor.hasHealthyLog { sources.append("Cursor") }
+        sources.append(contentsOf: telemetryHub.thirdPartyReports.map(\.displayName))
         if !sources.isEmpty {
             return "已接入 \(sources.joined(separator: " · ")) · 事件驱动低耗监测"
         }
-        return "连接本机 Antigravity、Codex 或 Claude Code 目录，实时查看任务状态"
+        return "连接本机开发工具或在设置中接入第三方 Agent"
     }
 
     @ViewBuilder
     private var headerActions: some View {
-        Button { showingQuotaAlerts = true } label: { Label("额度提醒", systemImage: "bell") }
-            .buttonStyle(ContinuumGlassButtonStyle())
-            .accessibilityIdentifier("codex.alerts")
-
         Button {
             Task {
                 async let codexLogs: Void = monitor.refresh()
                 async let agyLogs: Void = antigravity.refresh()
                 async let claudeLogs: Void = claudeCode.refresh()
+                async let geminiLogs: Void = geminiCLI.refresh()
+                async let cursorLogs: Void = cursorMonitor.refresh()
+                async let bridgeLogs: Void = agentBridge.refresh()
                 await monitor.refreshAccountQuota(force: true)
-                _ = await (codexLogs, agyLogs, claudeLogs)
+                _ = await (codexLogs, agyLogs, claudeLogs, geminiLogs, cursorLogs, bridgeLogs)
             }
         } label: { Label("刷新", systemImage: "arrow.clockwise") }
             .buttonStyle(ContinuumGlassButtonStyle())
@@ -134,83 +134,51 @@ struct CodexDashboard: View {
                     async let a: Void = antigravity.connectAutomatically()
                     async let c: Void = monitor.connectAutomatically()
                     async let cl: Void = claudeCode.connectAutomatically()
-                    _ = await (a, c, cl)
+                    async let g: Void = geminiCLI.connectAutomatically()
+                    async let cu: Void = cursorMonitor.connectAutomatically()
+                    _ = await (a, c, cl, g, cu)
                 }
             } label: { Label("自动连接", systemImage: "bolt.horizontal") }
                 .buttonStyle(ContinuumGlassButtonStyle(prominent: true))
                 .disabled(monitor.isConnecting && antigravity.isConnecting && claudeCode.isConnecting)
                 .accessibilityIdentifier("codex.autoconnect")
-            Button { monitor.chooseDirectory() } label: { Label("选择目录", systemImage: "folder") }
-                .buttonStyle(ContinuumGlassButtonStyle())
-                .disabled(monitor.isConnecting)
-                .accessibilityIdentifier("codex.connect")
         }
-
-        Menu {
-            Section("Antigravity") {
-                if let dir = antigravity.directory { Text("目录：\(dir.path)") }
-                Button("自动连接 Antigravity") { Task { await antigravity.connectAutomatically() } }
-                Button("选择 Antigravity 目录…") { antigravity.chooseDirectory() }
-                if antigravity.directory != nil {
-                    Button("断开 Antigravity", role: .destructive) { antigravity.disconnect() }
-                }
-            }
-            Section("Codex") {
-                if let dir = monitor.directory { Text("目录：\(dir.path)") }
-                Button("自动连接 Codex") { Task { await monitor.connectAutomatically() } }
-                Button("重新选择 Codex 目录…") { monitor.chooseDirectory() }
-                if monitor.directory != nil {
-                    Button("断开 Codex", role: .destructive) { monitor.disconnect(); selectedID = nil }
-                        .accessibilityIdentifier("codex.disconnect")
-                }
-            }
-            Section("Claude Code") {
-                if let dir = claudeCode.directory { Text("目录：\(dir.path)") }
-                Button("自动连接 Claude Code") { Task { await claudeCode.connectAutomatically() } }
-                Button("选择 Claude Code 目录…") { claudeCode.chooseDirectory() }
-                if claudeCode.directory != nil {
-                    Button("断开 Claude Code", role: .destructive) { claudeCode.disconnect() }
-                }
-            }
-            Section("Gemini CLI & Cursor") {
-                Button("自动连接 Gemini CLI") { Task { await geminiCLI.connectAutomatically() } }
-                Button("选择 Gemini CLI 目录…") { geminiCLI.chooseDirectory() }
-                if geminiCLI.directory != nil {
-                    Button("断开 Gemini CLI", role: .destructive) { geminiCLI.disconnect() }
-                }
-                Divider()
-                Button("自动连接 Cursor 工作区") { Task { await cursorMonitor.connectAutomatically() } }
-                Button("选择 Cursor 目录…") { cursorMonitor.chooseDirectory() }
-                if cursorMonitor.directory != nil {
-                    Button("断开 Cursor", role: .destructive) { cursorMonitor.disconnect() }
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.subheadline.weight(.semibold))
-                .frame(width: 22, height: 18)
-        }
-        .buttonStyle(ContinuumGlassButtonStyle())
-        .accessibilityLabel("连接选项")
     }
 
-    private func realtimeContent(width: CGFloat) -> some View {
+    private struct RealtimeReadout {
+        let now: Date
+        let progress: DevLiveProgressSnapshot
+        let latest: UnifiedTaskItem?
+        let liveItems: [UnifiedTaskItem]
+        let historyItems: [UnifiedTaskItem]
+    }
+
+    private func realtimeReadout() -> RealtimeReadout {
         let now = Date()
-        let progress = telemetryHub.progress
-        let status = progress.statusSummary
-        let allItems = unifiedSessions(now: now)
-        let liveItems = allItems.filter { $0.isLiveOrRecent(at: now) }
-        let historyItems = Array(allItems.filter { !$0.isLiveOrRecent(at: now) }.prefix(8))
+        let items = unifiedSessions()
+        return RealtimeReadout(
+            now: now, progress: telemetryHub.progress, latest: items.first,
+            liveItems: items.filter { $0.isLiveOrRecent(at: now) },
+            historyItems: Array(items.filter { !$0.isLiveOrRecent(at: now) }.prefix(8))
+        )
+    }
+
+    private func realtimeContent(width: CGFloat, readout: RealtimeReadout) -> some View {
+        let now = readout.now
+        let liveItems = readout.liveItems
 
         return VStack(alignment: .leading, spacing: 18) {
-            missionControlHero(progress: progress, status: status, now: now, wide: width >= 880)
+            missionControlHero(
+                progress: readout.progress, status: readout.progress.statusSummary, primaryLive: liveItems.first, latest: readout.latest,
+                now: now, wide: width >= 880
+            )
                 .continuumScrollBand()
 
             if agentVisibility.isEnabled(.codex), let issue = monitor.issue { issueBanner("Codex：\(issue)") }
             if agentVisibility.isEnabled(.antigravity), let agyIssue = antigravity.issue { issueBanner("Antigravity：\(agyIssue)") }
             if agentVisibility.isEnabled(.claudeCode), let claudeIssue = claudeCode.issue { issueBanner("Claude Code：\(claudeIssue)") }
 
-            if !liveItems.isEmpty {
+            if !liveItems.isEmpty || sourceFilter != .all {
                 liveSection(items: liveItems, now: now, width: width)
                     .continuumScrollBand()
             } else if monitor.isConnecting || antigravity.isConnecting || claudeCode.isConnecting {
@@ -219,7 +187,8 @@ struct CodexDashboard: View {
                         .frame(maxWidth: .infinity)
                         .padding(24)
                 }
-            } else if monitor.directory == nil && antigravity.directory == nil && claudeCode.directory == nil {
+            } else if monitor.directory == nil && antigravity.directory == nil && claudeCode.directory == nil &&
+                        geminiCLI.directory == nil && cursorMonitor.directory == nil && telemetryHub.thirdPartyReports.isEmpty {
                 ContinuumCard {
                     SectionHeading(
                         title: "连接本机开发软件",
@@ -227,28 +196,41 @@ struct CodexDashboard: View {
                     )
                 }
             } else {
-                idleStandbyCard(latestCompleted: allItems.first, now: now)
+                idleStandbyCard(latestCompleted: readout.latest, now: now)
                     .continuumScrollBand()
             }
 
-            if !historyItems.isEmpty {
-                collapsedHistorySection(historyItems, now: now)
+            if !readout.historyItems.isEmpty {
+                collapsedHistorySection(readout.historyItems, now: now)
+            }
+
+            if !telemetryHub.thirdPartyReports.isEmpty {
+                Text("第三方 Agent 额度与用量").font(.headline)
+                PageTimeline(interval: 20) { date in
+                    VStack(spacing: 12) {
+                        ForEach(telemetryHub.thirdPartyReports) { report in
+                            AgentBridgeUsageView(report: report, now: date)
+                        }
+                    }
+                }
             }
         }
     }
 
     // MARK: - Unified Adaptive Mission Control Cockpit (No Obsidian Black)
 
-    private func missionControlHero(progress: DevLiveProgressSnapshot, status: CodexStatusSummary, now: Date, wide: Bool) -> some View {
+    private func missionControlHero(
+        progress: DevLiveProgressSnapshot, status: CodexStatusSummary,
+        primaryLive: UnifiedTaskItem?, latest: UnifiedTaskItem?, now: Date, wide: Bool
+    ) -> some View {
         let isActive = progress.isActive
         let needsAttention = progress.activeTaskState?.phase == .waitingForApproval || progress.activeTaskState?.phase == .waitingForInput
         let signal: Color = needsAttention ? .orange : BrandPalette.accent
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
-        return Group {
+        return ContinuumCard(padding: 20, cornerRadius: 20) {
             if wide {
                 HStack(alignment: .center, spacing: 22) {
-                    missionStatusColumn(progress: progress, isActive: isActive, signal: signal)
+                    missionStatusColumn(progress: progress, primaryLive: primaryLive, latest: latest, signal: signal)
                     Spacer(minLength: 10)
                     Rectangle()
                         .fill(Color.primary.opacity(0.09))
@@ -257,27 +239,27 @@ struct CodexDashboard: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 16) {
-                    missionStatusColumn(progress: progress, isActive: isActive, signal: signal)
+                    missionStatusColumn(progress: progress, primaryLive: primaryLive, latest: latest, signal: signal)
                     Divider()
                     dualResetStrip(status: status, now: now)
                 }
             }
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .continuumGlass(in: shape)
         .accessibilityIdentifier("codex.quota")
         .animation(TokenfieldMotion.interactive(reduceMotion: reduceMotion), value: isActive)
         .animation(TokenfieldMotion.interactive(reduceMotion: reduceMotion), value: progress.activityStepLabel)
     }
 
-    private func missionStatusColumn(progress: DevLiveProgressSnapshot, isActive: Bool, signal: Color) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func missionStatusColumn(
+        progress: DevLiveProgressSnapshot, primaryLive: UnifiedTaskItem?, latest: UnifiedTaskItem?, signal: Color
+    ) -> some View {
+        let isActive = progress.isActive
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 ContinuumPulseDot(color: isActive ? signal : Color.secondary.opacity(0.45), active: isActive, dotSize: 7)
                 Text(isActive ? "LIVE · \(progress.sourceHeadline.uppercased())" : "STANDBY · MONITOR")
-                    .font(.system(size: 10, weight: .bold, design: .default))
-                    .tracking(0.9)
+                    .font(.caption2.weight(.bold))
+                    .tracking(0.8)
                     .foregroundStyle(isActive ? signal : Color.secondary)
                 if isActive {
                     Text("\(progress.totalActiveCount) 个活动")
@@ -290,20 +272,40 @@ struct CodexDashboard: View {
             }
 
             HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(isActive ? AppLocalization.localize(progress.latestActivityDetail ?? progress.activityStepLabel) : AppLocalization.tr("当前空闲 · 等待新任务"))
-                        .font(.system(size: 20, weight: .bold))
+                        .font(.title3.weight(.bold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    if isActive, let module = progress.latestActivityModule {
-                        Text("调用模块：\(AppLocalization.localize(module))")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(BrandPalette.accent)
-                            .lineLimit(1)
+                    if isActive {
+                        let needsAttention = progress.activeTaskState?.phase == .waitingForApproval || progress.activeTaskState?.phase == .waitingForInput
+                        let stage: LiveExecutionStageStrip.Stage = {
+                            if needsAttention { return .review }
+                            switch progress.latestActivityKind {
+                            case .fileChange: return .edit
+                            case .command, .tool: return .execute
+                            case .message, .completed: return .review
+                            default: return .analyze
+                            }
+                        }()
+                        LiveExecutionStageStrip(
+                            currentStage: stage,
+                            needsAttention: needsAttention,
+                            stepCount: primaryLive?.activitiesCount ?? 0,
+                            startedAt: primaryLive?.startedAt,
+                            workspace: primaryLive?.workspaceName ?? progress.latestActivityModule
+                        )
+                    } else if let latest {
+                        HStack(spacing: 6) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                            Text("最近任务：\(latest.source.displayName) · \(latest.title)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
-                }
-                if isActive {
-                    ContinuumWaveBars(color: signal, active: progress.activeTaskState?.phase == .running, barHeight: 15)
                 }
             }
 
@@ -387,7 +389,14 @@ struct CodexDashboard: View {
     }
 
     private func codexQuotaCard(status: CodexStatusSummary, now: Date) -> some View {
-        let weeklyExhausted = status.weekly.map { $0.isCurrent && $0.observation.remaining <= 0 } ?? false
+        func reading(_ item: CodexStatusSummary.QuotaReading?) -> QuotaUsabilityResolver.Reading? {
+            guard let item, item.isCurrent || item.observation.remaining == 0 else { return nil }
+            return item.observation.usabilityReading
+        }
+        let timing = QuotaUsabilityResolver.resolve(.init(fiveHour: reading(status.fiveHour), weekly: reading(status.weekly)), at: now)
+        let fiveDate = timing.resets.first { $0.window == .fiveHour }?.at
+        let weekDate = timing.resets.first { $0.window == .weekly }?.at
+        let weeklyExhausted = timing.exhausted.contains(.weekly)
 
         let topProgress: Double?
         let topTint: Color
@@ -395,7 +404,7 @@ struct CodexDashboard: View {
         let topReset: String?
         let topDimmed: Bool
 
-        if weeklyExhausted {
+        if weeklyExhausted && fiveDate == nil {
             topProgress = nil
             topTint = Color.secondary.opacity(0.45)
             topValue = "待周重置"
@@ -407,7 +416,7 @@ struct CodexDashboard: View {
             topProgress = five.isCurrent ? rem / 100 : nil
             topTint = warn ? .orange : BrandPalette.accent
             topValue = five.isCurrent ? WorkspaceUsageLabel.percent(rem) : AppLocalization.localize("上次 \(WorkspaceUsageLabel.percent(rem))")
-            topReset = five.isCurrent ? five.observation.resetsAt.map { compactResetStamp($0, now: now) } : nil
+            topReset = fiveDate.map { compactResetStamp($0, now: now) }
             topDimmed = !five.isCurrent
         } else {
             topProgress = nil
@@ -429,7 +438,7 @@ struct CodexDashboard: View {
             bottomProgress = week.isCurrent ? rem / 100 : nil
             bottomTint = warn ? .orange : BrandPalette.accent
             bottomValue = week.isCurrent ? WorkspaceUsageLabel.percent(rem) : AppLocalization.localize("上次 \(WorkspaceUsageLabel.percent(rem))")
-            bottomReset = week.isCurrent ? week.observation.resetsAt.map { compactResetStamp($0, now: now) } : nil
+            bottomReset = weekDate.map { compactResetStamp($0, now: now) }
             bottomDimmed = !week.isCurrent
         } else {
             bottomProgress = nil
@@ -444,8 +453,8 @@ struct CodexDashboard: View {
 
         return unifiedQuotaCard(
             title: "Codex",
-            centerSymbol: nil,
-            centerTint: Color.primary.opacity(0.22),
+            centerSymbol: "terminal",
+            centerTint: BrandPalette.accent,
             topProgress: topProgress,
             bottomProgress: bottomProgress,
             topTint: topTint,
@@ -462,11 +471,12 @@ struct CodexDashboard: View {
 
     private func antigravityQuotaCard(now: Date) -> some View {
         let bridge = antigravity.snapshot?.quotaBridge
-        let agyAccounts = store.accounts.filter {
-            $0.provider == "gemini"
-                || $0.name.localizedCaseInsensitiveContains("antigravity")
-                || $0.name.localizedCaseInsensitiveContains("gemini")
-        }
+        let live = AntigravityLiveQuota(account: antigravity.snapshot?.accountQuota, bridge: bridge, now: now)
+        let readings = live.pools.first { $0.id == live.activePoolID }?.readings ?? .init()
+        let timing = QuotaUsabilityResolver.resolve(readings, at: now)
+        let fiveDate = timing.resets.first { $0.window == .fiveHour }?.at
+        let weekDate = timing.resets.first { $0.window == .weekly }?.at
+        let agyAccounts = store.accounts.filter { $0.localQuotaSource == .antigravity }
         let primaryAccount = agyAccounts.first
         let fiveHourAccount = agyAccounts.first { $0.resetKind == .hours }
         let weeklyAccount = agyAccounts.first { $0.weeklyResetAnchor != nil || $0.resetKind == .weekly }
@@ -501,13 +511,19 @@ struct CodexDashboard: View {
         let topValue: String
         let topReset: String?
         let topColor: Color
-        if let bridgeFive = bridge?.fiveHour, bridgeFive.isCurrent(at: now) {
-            let rem = bridgeFive.remainingPercent
+        if timing.exhausted.contains(.weekly) && fiveDate == nil {
+            topProgress = nil
+            topTint = .secondary
+            topValue = "待周重置"
+            topReset = nil
+            topColor = .secondary
+        } else if let reading = readings.fiveHour {
+            let rem = reading.remaining
             let warn = rem <= 20
             topProgress = rem / 100
             topTint = warn ? .orange : BrandPalette.accent
             topValue = WorkspaceUsageLabel.percent(rem)
-            topReset = bridgeFive.resetsAt.map { compactResetStamp($0, now: now) }
+            topReset = fiveDate.map { compactResetStamp($0, now: now) }
             topColor = warn ? .orange : .primary
         } else if todayTokens > 0 {
             topProgress = nil
@@ -522,7 +538,7 @@ struct CodexDashboard: View {
             topValue = AppLocalization.localize("上次 \(WorkspaceUsageLabel.percent(rem))")
             topReset = nil
             topColor = .secondary
-        } else if let fiveReset, let fiveHourAccount {
+        } else if let fiveReset, let fiveHourAccount, live.pools.isEmpty {
             let period = max((fiveHourAccount.resetHours ?? 5) * 3600, 60)
             let left = max(0, fiveReset.timeIntervalSince(now))
             topProgress = min(max(left / period, 0), 1)
@@ -543,13 +559,13 @@ struct CodexDashboard: View {
         let bottomValue: String
         let bottomReset: String?
         let bottomColor: Color
-        if let bridgeWeek = bridge?.weekly, bridgeWeek.isCurrent(at: now) {
-            let rem = bridgeWeek.remainingPercent
+        if let reading = readings.weekly {
+            let rem = reading.remaining
             let warn = rem <= 20
             bottomProgress = rem / 100
             bottomTint = warn ? .orange : BrandPalette.accent
             bottomValue = WorkspaceUsageLabel.percent(rem)
-            bottomReset = bridgeWeek.resetsAt.map { compactResetStamp($0, now: now) }
+            bottomReset = weekDate.map { compactResetStamp($0, now: now) }
             bottomColor = warn ? .orange : .primary
         } else if weekTokens > 0 {
             bottomProgress = nil
@@ -564,7 +580,7 @@ struct CodexDashboard: View {
             bottomValue = AppLocalization.localize("上次 \(WorkspaceUsageLabel.percent(rem))")
             bottomReset = nil
             bottomColor = .secondary
-        } else if let weekReset, let weeklyAccount {
+        } else if let weekReset, let weeklyAccount, live.pools.isEmpty {
             let isWeekly = (weeklyAccount.weeklyResetAnchor != nil) || (weeklyAccount.resetKind == .weekly)
             let period: TimeInterval = isWeekly ? (7 * 86400) : (30 * 86400)
             let left = max(0, weekReset.timeIntervalSince(now))
@@ -606,11 +622,11 @@ struct CodexDashboard: View {
         } else if todayTokens > 0 || weekTokens > 0 {
             helpText = "Antigravity 本地日志统计 · 今日 \(AntigravityQuotaBridgeSnapshot.formatTokens(todayTokens)) tok · 近 7 天 \(AntigravityQuotaBridgeSnapshot.formatTokens(weekTokens)) tok"
         } else {
-            helpText = "上方短弧为 Antigravity 5h 重置窗口，下方长弧为 7d 窗口；点此用 AI 提示词导入重置与费用（右键可手动编辑）"
+            helpText = "上方短弧为 Antigravity 5h 重置窗口，下方长弧为 7d 窗口；通过插件自动同步（右键可编辑账本）"
         }
 
         return Button {
-            showingAIPromptImport = true
+            Task { await antigravity.refresh() }
         } label: {
             unifiedQuotaCard(
                 title: "Antigravity",
@@ -630,7 +646,6 @@ struct CodexDashboard: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("AI 提示词导入订阅与重置…") { showingAIPromptImport = true }
             Button("手动编辑 Antigravity 账本…") {
                 if let primaryAccount {
                     editingAccount = primaryAccount
@@ -770,7 +785,7 @@ struct CodexDashboard: View {
                         .font(.headline)
                     if let latest = latestCompleted {
                         let timeText = latest.lastActivityAt.map { $0.formatted(.relative(presentation: .named)) } ?? ""
-                        Text("上一轮：[\(latest.source.displayName)] \(latest.title) · \(DashboardTaskLabels.phase(latest.phase(at: now))) \(timeText)")
+                        Text("上一轮：[\(latest.source.displayName)] \(latest.title) · \(DashboardTaskLabels.phase(latest.phase(at: now), source: latest.source)) \(timeText)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -798,24 +813,34 @@ struct CodexDashboard: View {
                 )
             }
 
-            AdaptiveColumns(wide: width >= 740 && !typeSize.isAccessibilitySize) {
-                CodexSessionListView(
-                    items: items,
-                    now: now,
-                    selectedID: $selectedID,
-                    namespace: sessionHighlight,
-                    reduceMotion: reduceMotion
-                )
-            } trailing: {
-                if let selected = resolvedSelection(in: items) {
-                    CodexSessionDetailCard(item: selected, now: now, reduceMotion: reduceMotion)
-                        .id(selected.id)
-                        .transition(TokenfieldMotion.stageTransition(forward: true, reduceMotion: reduceMotion))
-                }
+            if items.isEmpty {
+                Text("此来源暂无活跃任务")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                liveTaskColumns(items: items, now: now, width: width)
             }
-            .animation(TokenfieldMotion.interactive(reduceMotion: reduceMotion), value: selectedID)
-            .animation(TokenfieldMotion.interactive(reduceMotion: reduceMotion), value: sourceFilter)
         }
+    }
+
+    private func liveTaskColumns(items: [UnifiedTaskItem], now: Date, width: CGFloat) -> some View {
+        AdaptiveColumns(wide: width >= 740 && !typeSize.isAccessibilitySize, width: width) {
+            CodexSessionListView(
+                items: items,
+                now: now,
+                selectedID: $selectedID,
+                namespace: sessionHighlight,
+                reduceMotion: reduceMotion
+            )
+        } trailing: {
+            if let selected = resolvedSelection(in: items) {
+                CodexSessionDetailCard(item: selected, now: now, reduceMotion: reduceMotion)
+                    .id(selected.id)
+                    .transition(TokenfieldMotion.stageTransition(forward: true, reduceMotion: reduceMotion))
+            }
+        }
+        .animation(TokenfieldMotion.interactive(reduceMotion: reduceMotion), value: selectedID)
+        .animation(TokenfieldMotion.interactive(reduceMotion: reduceMotion), value: sourceFilter)
     }
 
     private func collapsedHistorySection(_ items: [UnifiedTaskItem], now: Date) -> some View {
@@ -834,7 +859,7 @@ struct CodexDashboard: View {
                                 .font(.caption.weight(.medium))
                                 .lineLimit(1)
                             Spacer(minLength: 8)
-                            Text(LocalizedStringKey(DashboardTaskLabels.phase(item.phase(at: now))))
+                            Text(LocalizedStringKey(DashboardTaskLabels.phase(item.phase(at: now), source: item.source)))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                             if let date = item.lastActivityAt {
@@ -873,6 +898,7 @@ struct CodexDashboard: View {
     }
 
     private func presentRequestedDestination(_ proxy: ScrollViewProxy) {
+        guard isPageActive else { return }
         let navigation = notifications.codexNavigation
         var handled = false
         if navigation.takeQuotaPresentation() {
@@ -893,7 +919,7 @@ struct CodexDashboard: View {
         if handled { proxy.scrollTo("codex.top", anchor: .top) }
     }
 
-    private func unifiedSessions(now: Date) -> [UnifiedTaskItem] {
+    private func unifiedSessions() -> [UnifiedTaskItem] {
         var result: [UnifiedTaskItem] = []
         if agentVisibility.isEnabled(.antigravity), sourceFilter == .all || sourceFilter == .antigravity, let agy = antigravity.snapshot {
             result.append(contentsOf: agy.sessions.map { .antigravity($0) })
@@ -909,6 +935,9 @@ struct CodexDashboard: View {
         }
         if agentVisibility.isEnabled(.cursor), sourceFilter == .all || sourceFilter == .cursor, let cursor = cursorMonitor.snapshot {
             result.append(contentsOf: cursor.sessions.map { .external($0) })
+        }
+        if sourceFilter == .all || sourceFilter == .thirdParty {
+            result.append(contentsOf: telemetryHub.thirdPartyReports.flatMap(\.sessions).map(UnifiedTaskItem.external))
         }
         result.sort { ($0.lastActivityAt ?? .distantPast) > ($1.lastActivityAt ?? .distantPast) }
         return Array(result.prefix(16))
@@ -930,6 +959,9 @@ struct CodexDashboard: View {
         }
         if agentVisibility.isEnabled(.cursor) {
             items.append(.init(.cursor, title: "Cursor", symbol: "cursorarrow.rays"))
+        }
+        if !telemetryHub.thirdPartyReports.isEmpty || sourceFilter == .thirdParty {
+            items.append(.init(.thirdParty, title: "第三方", symbol: "puzzlepiece.extension"))
         }
         return items
     }

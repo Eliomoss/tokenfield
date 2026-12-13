@@ -5,12 +5,16 @@ import AppKit
 #endif
 
 struct RootView: View {
+    #if os(macOS)
+    let macEnvironmentBundle: MacPageEnvironmentBundle
+    #endif
     @Environment(AppStore.self) private var store
     @Environment(NotificationService.self) private var notifications
     @Environment(CloudSyncService.self) private var cloud
     @Environment(FolderSyncService.self) private var folderSync
     @Environment(ExchangeRateStore.self) private var exchangeRates
     @Environment(BackupCenterStore.self) private var backupCenter
+    @Environment(AppUpdateService.self) private var updateService
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(macOS)
@@ -19,16 +23,13 @@ struct RootView: View {
     @Environment(ClaudeCodeMonitorStore.self) private var claudeCodeMonitor
     @Environment(GeminiCLIMonitorStore.self) private var geminiCLIMonitor
     @Environment(CursorMonitorStore.self) private var cursorMonitor
-    @Environment(TelemetryHub.self) private var telemetryHub
+    @Environment(AgentBridgeMonitorStore.self) private var agentBridge
     @Environment(CodexQuotaAlertStore.self) private var quotaAlerts
     @Environment(CodexQuotaResetReminderStore.self) private var quotaResetReminders
     @Environment(CodexQuotaHistoryStore.self) private var quotaHistory
-    @State private var codexFocusRequest = 0
-    @State private var codexAlertsRequest = 0
-    @State private var codexTrendsRequest = 0
-    @State private var navigationForward = true
-    @State private var detailPath: [MacDetailRoute] = []
-    @State private var walkthroughStep: Int? = nil
+    @State private var codexSignals = CodexDashboardSignals()
+    @State private var containerCommand: MacPageContainerCommand?
+    @State private var commandRevision = 0
     @Namespace private var sidebarRail
     #endif
     @State private var tab = 0
@@ -68,7 +69,8 @@ struct RootView: View {
             async let claudeRestore: Void = claudeCodeMonitor.restore()
             async let geminiRestore: Void = geminiCLIMonitor.restore()
             async let cursorRestore: Void = cursorMonitor.restore()
-            _ = await (codexRestore, agyRestore, claudeRestore, geminiRestore, cursorRestore)
+            async let bridgeRestore: Void = agentBridge.restore()
+            _ = await (codexRestore, agyRestore, claudeRestore, geminiRestore, cursorRestore, bridgeRestore)
             autoImportLocalAccountsIfDetected()
             await quotaResetReminders.refresh()
         }
@@ -135,6 +137,7 @@ struct RootView: View {
             claudeCodeMonitor.setForeground(phase == .active)
             geminiCLIMonitor.setForeground(phase == .active)
             cursorMonitor.setForeground(phase == .active)
+            agentBridge.setForeground(phase == .active)
             #endif
             if phase == .active {
                 prepareWelcome()
@@ -173,65 +176,52 @@ struct RootView: View {
             macSidebar
                 .navigationSplitViewColumnWidth(min: 204, ideal: 224, max: 272)
         } detail: {
-            ZStack {
-                ContinuumCanvasBackdrop()
-                NavigationStack(path: $detailPath) {
-                    ZStack {
-                        let pageTransition = TokenfieldMotion.stageTransition(forward: navigationForward, reduceMotion: reduceMotion)
-                        switch tab {
-                        case 1 where billingPlanningEnabled:
-                            CompareView()
-                                .transition(pageTransition)
-                        case 2 where billingPlanningEnabled:
-                            ReportView()
-                                .transition(pageTransition)
-                        case 3:
-                            SettingsView(
-                                editing: $settingsEditing,
-                                onOpenModeWizard: { showingWelcome = true }
-                            )
-                            .transition(pageTransition)
-                        case 4:
-                            CodexDashboard(focusRequest: codexFocusRequest, alertsRequest: codexAlertsRequest, trendsRequest: codexTrendsRequest)
-                                .transition(pageTransition)
-                        default:
-                            HomeView(
-                                onShowReport: { navigateTo(2) },
-                                onShowCompare: { navigateTo(1) },
-                                onShowSettings: { navigateTo(3) },
-                                onShowCodex: { navigateTo(4) },
-                                onShowTrends: { notifications.codexNavigation.openTrends() }
-                            )
-                            .transition(pageTransition)
-                        }
-                    }
-                    .animation(TokenfieldMotion.page(reduceMotion: reduceMotion), value: tab)
-                    .navigationDestination(for: MacDetailRoute.self) { route in
-                        macDetailDestination(route)
-                    }
-                }
-                .modifier(TransparentWindowToolbarModifier())
-                .tint(BrandPalette.accent)
-                .safeAreaInset(edge: .bottom) {
-                    if let stepIndex = walkthroughStep {
-                        macWalkthroughBar(stepIndex: stepIndex)
-                            .padding(.horizontal, 24)
-                            .padding(.bottom, 16)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-            }
-            .animation(TokenfieldMotion.page(reduceMotion: reduceMotion), value: walkthroughStep)
+            let page = activeMacTab
+            MacPageContainerRepresentable(
+                activePage: page,
+                allowedPages: Set(allowedMacTabs),
+                reduceMotion: reduceMotion,
+                command: containerCommand,
+                environmentBundle: macEnvironmentBundle,
+                onJumpToTab: { target in navigateTo(target) },
+                pageBuilder: { pageID in AnyView(macPage(pageID)) },
+                detailBuilder: { route in AnyView(macDetailDestination(route)) }
+            )
+            .background { ContinuumCanvasBackdrop(usesMaterial: false) }
+            .modifier(TransparentWindowToolbarModifier())
+            .tint(BrandPalette.accent)
         }
+        .localizedNavigationTitle(macPageTitle)
         .navigationSplitViewStyle(.balanced)
         .background { MainWindowConfiguration().frame(width: 0, height: 0).accessibilityHidden(true) }
         .focusedSceneValue(\.navigateDestination, { navigateTo($0) })
         .focusedSceneValue(\.newAccountAction, billingPlanningEnabled ? { newAccount = .blank(catalog: store.catalog) } : nil)
+        .focusedSceneValue(\.refreshAllAgentsAction, {
+            Task {
+                async let c: Void = codexMonitor.refresh()
+                async let a: Void = antigravityMonitor.refresh()
+                async let cl: Void = claudeCodeMonitor.refresh()
+                async let g: Void = geminiCLIMonitor.refresh()
+                async let cu: Void = cursorMonitor.refresh()
+                async let ab: Void = agentBridge.refresh()
+                await codexMonitor.refreshAccountQuota(force: true)
+                _ = await (c, a, cl, g, cu, ab)
+            }
+        })
+        .focusedSceneValue(\.openAboutAction, {
+            navigateTo(3)
+            sendContainerCommand(.push(page: 3, route: .about))
+        })
+        .focusedSceneValue(\.openGuideAction, {
+            navigateTo(3)
+            sendContainerCommand(.push(page: 3, route: .gettingStartedGuide))
+        })
+        .focusedSceneValue(\.checkUpdatesAction, {
+            navigateTo(3)
+            Task { await updateService.checkNow() }
+        })
         .environment(\.tokenfieldJumpToTab, { target in
             navigateTo(target)
-        })
-        .environment(\.tokenfieldStartWalkthrough, { startStep in
-            startWalkthrough(at: startStep)
         })
         #else
         TabView(selection: $tab) {
@@ -254,118 +244,72 @@ struct RootView: View {
     }
 
     #if os(macOS)
-    private static let macTabSpine = [0, 4, 1, 2, 3]
+    private var activeMacTab: Int { normalizedMacTab(tab) }
+
+    private func normalizedMacTab(_ raw: Int) -> Int {
+        let migrated: Int
+        switch raw {
+        case 2: migrated = 1
+        default: migrated = raw
+        }
+        return allowedMacTabs.contains(migrated) ? migrated : 0
+    }
 
     private var allowedMacTabs: [Int] {
-        var allowed = [0, 4]
-        if billingPlanningEnabled { allowed.append(contentsOf: [1, 2]) }
+        var allowed = [0, 4, 10]
+        if billingPlanningEnabled { allowed.append(1) }
         allowed.append(3)
         return allowed
     }
 
-    private func navigateTo(_ target: Int) {
-        let allowed = allowedMacTabs
-        let normalized = allowed.contains(target) ? target : 0
-        if !detailPath.isEmpty {
-            withAnimation(TokenfieldMotion.page(reduceMotion: reduceMotion)) {
-                detailPath.removeAll()
-            }
+    private var macPageTitle: String {
+        switch activeMacTab {
+        case 1: "订阅账本"
+        case 3: "设置"
+        case 4: "实时进度"
+        case 10: "GitHub 卡片"
+        default: "概览"
         }
-        guard normalized != tab else { return }
-        let currentIndex = Self.macTabSpine.firstIndex(of: tab) ?? 0
-        let targetIndex = Self.macTabSpine.firstIndex(of: normalized) ?? 0
-        navigationForward = targetIndex >= currentIndex
-        withAnimation(TokenfieldMotion.page(reduceMotion: reduceMotion)) {
-            tab = normalized
-        }
-    }
-
-    private struct WalkthroughStepInfo {
-        let title: String
-        let detail: String
-        let targetTab: Int
-        let symbol: String
-    }
-
-    private var activeWalkthroughSteps: [WalkthroughStepInfo] {
-        var steps: [WalkthroughStepInfo] = [
-            .init(title: "实时进度与双弧额度", detail: "在此连接本机 Agent，一眼查看 5h / 7d 剩余额度与正在运行的任务。", targetTab: 4, symbol: "waveform.path.ecg")
-        ]
-        if billingPlanningEnabled {
-            steps.append(.init(title: "概览与订阅账本", detail: "添加常用 AI 订阅或按量账户，自动按统一币种汇总月度花费。", targetTab: 0, symbol: "square.grid.2x2"))
-        }
-        steps.append(.init(title: "个性化外观与 GitHub 卡片", detail: "在这里自定义主题强调色、单独开关 5 种 Agent、配置菜单栏胶囊与 GitHub 主页卡片。", targetTab: 3, symbol: "gearshape"))
-        return steps
-    }
-
-    private func startWalkthrough(at index: Int) {
-        let steps = activeWalkthroughSteps
-        guard !steps.isEmpty else { return }
-        let clamped = min(max(index, 0), steps.count - 1)
-        walkthroughStep = clamped
-        navigateTo(steps[clamped].targetTab)
     }
 
     @ViewBuilder
-    private func macWalkthroughBar(stepIndex: Int) -> some View {
-        let steps = activeWalkthroughSteps
-        if stepIndex < steps.count {
-            let step = steps[stepIndex]
-            let isLast = stepIndex == steps.count - 1
-            HStack(spacing: 14) {
-                Image(systemName: step.symbol)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(BrandPalette.accent)
-                    .frame(width: 34, height: 34)
-                    .background(BrandPalette.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    private func macPage(_ page: Int) -> some View {
+        switch page {
+        case 1:
+            MacSubscriptionLedgerView()
+        case 3:
+            SettingsView(
+                editing: $settingsEditing,
+                onOpenModeWizard: { showingWelcome = true }
+            )
+        case 4:
+            CodexDashboardHost(signals: codexSignals)
+        case 10:
+            GitHubCardSettingsView()
+        default:
+            HomeView(
+                onShowReport: { navigateTo(1) },
+                onShowCompare: { navigateTo(1) },
+                onShowSettings: { navigateTo(3) },
+                onShowCodex: { navigateTo(4) },
+                onShowTrends: { notifications.codexNavigation.openTrends() }
+            )
+        }
+    }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text("分步指南 · 第 \(stepIndex + 1) / \(steps.count) 步")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(BrandPalette.accent)
-                        Text(LocalizedStringKey(step.title))
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    Text(LocalizedStringKey(step.detail))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
+    private func sendContainerCommand(_ kind: MacPageContainerCommand.Kind) {
+        commandRevision &+= 1
+        containerCommand = MacPageContainerCommand(revision: commandRevision, kind: kind)
+    }
 
-                Spacer(minLength: 8)
-
-                if stepIndex > 0 {
-                    Button("上一步") {
-                        startWalkthrough(at: stepIndex - 1)
-                    }
-                    .buttonStyle(ContinuumGlassButtonStyle())
-                }
-
-                Button(isLast ? "完成引导" : "下一步") {
-                    if isLast {
-                        walkthroughStep = nil
-                    } else {
-                        startWalkthrough(at: stepIndex + 1)
-                    }
-                }
-                .buttonStyle(ContinuumGlassButtonStyle(prominent: true))
-
-                Button {
-                    walkthroughStep = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .help("关闭引导")
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(maxWidth: 780)
-            .continuumGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    private func navigateTo(_ target: Int) {
+        let destination = normalizedMacTab(target)
+        if destination == activeMacTab {
+            sendContainerCommand(.popToRoot(destination))
+            return
+        }
+        withAnimation(TokenfieldMotion.selection(reduceMotion: reduceMotion)) {
+            tab = destination
         }
     }
 
@@ -396,8 +340,7 @@ struct RootView: View {
     }
 
     private var macSidebar: some View {
-        let progress = telemetryHub.progress
-        return VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             sidebarBrandHeader
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
@@ -405,50 +348,48 @@ struct RootView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    sidebarSection("工作台") {
+                    sidebarSection("监测") {
                         ContinuumSidebarItem(
                             title: "概览",
                             symbol: "square.grid.2x2",
                             shortcut: "⌘1",
-                            badgeText: (billingPlanningEnabled && !store.accounts.isEmpty) ? "\(store.accounts.count)" : nil,
+                            badgeText: nil,
                             livePulse: false,
-                            isSelected: tab == 0,
-                            namespace: sidebarRail
+                            isSelected: activeMacTab == 0,
+                            selectionNamespace: sidebarRail
                         ) { navigateTo(0) }
 
-                        ContinuumSidebarItem(
-                            title: "实时进度",
-                            symbol: "waveform.path.ecg",
-                            shortcut: "⌘2",
-                            badgeText: progress.isActive ? "\(progress.totalActiveCount)" : nil,
-                            livePulse: progress.isActive,
-                            isSelected: tab == 4,
-                            namespace: sidebarRail
+                        SidebarLiveProgressItem(
+                            isSelected: activeMacTab == 4,
+                            selectionNamespace: sidebarRail
                         ) { navigateTo(4) }
                             .accessibilityIdentifier("sidebar.live-progress")
                     }
 
-                    if billingPlanningEnabled {
-                        sidebarSection("账本与测算") {
-                            ContinuumSidebarItem(
-                                title: "费用对比",
-                                symbol: "chart.bar.xaxis",
-                                shortcut: "⌘3",
-                                badgeText: nil,
-                                livePulse: false,
-                                isSelected: tab == 1,
-                                namespace: sidebarRail
-                            ) { navigateTo(1) }
+                    sidebarSection("分享") {
+                        ContinuumSidebarItem(
+                            title: "GitHub 卡片",
+                            symbol: "chart.bar.doc.horizontal",
+                            shortcut: "⌘3",
+                            badgeText: nil,
+                            livePulse: false,
+                            isSelected: activeMacTab == 10,
+                            selectionNamespace: sidebarRail
+                        ) { navigateTo(10) }
+                            .accessibilityIdentifier("sidebar.github-card")
+                    }
 
+                    if billingPlanningEnabled {
+                        sidebarSection("账本") {
                             ContinuumSidebarItem(
-                                title: "月度账单",
-                                symbol: "doc.richtext",
+                                title: "订阅账本",
+                                symbol: "creditcard",
                                 shortcut: "⌘4",
-                                badgeText: nil,
+                                badgeText: store.accounts.isEmpty ? nil : "\(store.accounts.count)",
                                 livePulse: false,
-                                isSelected: tab == 2,
-                                namespace: sidebarRail
-                            ) { navigateTo(2) }
+                                isSelected: activeMacTab == 1,
+                                selectionNamespace: sidebarRail
+                            ) { navigateTo(1) }
                         }
                     }
 
@@ -459,8 +400,8 @@ struct RootView: View {
                             shortcut: "⌘,",
                             badgeText: nil,
                             livePulse: false,
-                            isSelected: tab == 3,
-                            namespace: sidebarRail
+                            isSelected: activeMacTab == 3,
+                            selectionNamespace: sidebarRail
                         ) { navigateTo(3) }
                     }
                 }
@@ -469,7 +410,7 @@ struct RootView: View {
             }
 
             Spacer(minLength: 8)
-            sidebarLiveDock(progress: progress)
+            SidebarLiveDock { navigateTo(4) }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 14)
         }
@@ -509,65 +450,6 @@ struct RootView: View {
         }
     }
 
-    private func sidebarLiveDock(progress: DevLiveProgressSnapshot) -> some View {
-        let isActive = progress.isActive
-        let accent: Color = {
-            switch progress.activeTaskState?.phase {
-            case .waitingForApproval, .waitingForInput: return .orange
-            case .running, .none: return BrandPalette.accent
-            }
-        }()
-        return Button { navigateTo(4) } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 8) {
-                    ContinuumPulseDot(color: isActive ? accent : Color.secondary.opacity(0.5), active: isActive, dotSize: 6.5)
-                    Group {
-                        if isActive {
-                            Text(LocalizedStringKey(progress.sourceHeadline))
-                        } else {
-                            Text("实时联动就绪")
-                        }
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if isActive {
-                        ContinuumWaveBars(color: accent, active: progress.activeTaskState?.phase == .running, barHeight: 10)
-                    } else {
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                Group {
-                    if isActive {
-                        Text(LocalizedStringKey(progress.activityStepLabel))
-                    } else if telemetryHub.connectedSourcesLabel.isEmpty {
-                        Text("等待接入开发软件")
-                    } else {
-                        Text("已连接 \(telemetryHub.connectedSourcesLabel)")
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .continuumGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .cohesiveInteractive(cornerRadius: 14)
-        .animation(TokenfieldMotion.interactive(reduceMotion: reduceMotion), value: isActive)
-    }
-
-    private var dockIdleSummary: String {
-        let label = telemetryHub.connectedSourcesLabel
-        return label.isEmpty ? "等待接入开发软件" : "已连接 \(label)"
-    }
-
     private func autoImportLocalAccountsIfDetected() {
         guard billingPlanningEnabled else { return }
         let codexDetected = codexMonitor.hasHealthyLog
@@ -592,7 +474,6 @@ struct RootView: View {
             navigation.markHandled()
             return
         }
-        // Preserve drafts owned by the current screen. Replay after the user ends the sheet.
         guard navigation.alertsSheetVisible || !NSApp.windows.contains(where: { $0.attachedSheet != nil }) else { return }
         if navigation.destination == .settings || navigation.destination == .dispatch {
             navigateTo(3)
@@ -600,9 +481,9 @@ struct RootView: View {
             return
         }
         navigateTo(4)
-        if navigation.destination == .alerts { codexAlertsRequest &+= 1 }
-        else if navigation.destination == .trends { codexTrendsRequest &+= 1 }
-        else { codexFocusRequest &+= 1 }
+        if navigation.destination == .alerts { codexSignals.alertsRequest &+= 1 }
+        else if navigation.destination == .trends { codexSignals.trendsRequest &+= 1 }
+        else { codexSignals.focusRequest &+= 1 }
         navigation.markHandled(prepareAlerts: navigation.destination == .alerts, prepareTrends: navigation.destination == .trends,
                                prepareQuota: navigation.destination == .quota)
     }
@@ -700,6 +581,144 @@ struct RootView: View {
 }
 
 #if os(macOS)
+private struct CodexDashboardHost: View {
+    let signals: CodexDashboardSignals
+
+    var body: some View {
+        CodexDashboard(
+            focusRequest: signals.focusRequest,
+            alertsRequest: signals.alertsRequest,
+            trendsRequest: signals.trendsRequest
+        )
+    }
+}
+
+private struct MacSubscriptionLedgerView: View {
+    private enum Segment: String, CaseIterable, Hashable {
+        case report
+        case compare
+    }
+
+    @State private var segment: Segment = .report
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                CohesiveSegmentedBar(
+                    items: [
+                        .init(Segment.report, title: "月度账单", symbol: "doc.richtext"),
+                        .init(Segment.compare, title: "费用对比", symbol: "chart.bar.xaxis")
+                    ],
+                    selection: $segment
+                )
+                Spacer()
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+
+            if segment == .report {
+                ReportView()
+            } else {
+                CompareView()
+            }
+        }
+        .background(Color.clear)
+    }
+}
+
+private struct SidebarLiveProgressItem: View {
+    @Environment(TelemetryHub.self) private var telemetryHub
+    let isSelected: Bool
+    let selectionNamespace: Namespace.ID
+    let action: () -> Void
+
+    var body: some View {
+        let progress = telemetryHub.progress
+        ContinuumSidebarItem(
+            title: "实时进度", symbol: "waveform.path.ecg", shortcut: "⌘2",
+            badgeText: progress.isActive ? String(progress.totalActiveCount) : nil,
+            livePulse: progress.isActive, isSelected: isSelected,
+            selectionNamespace: selectionNamespace, action: action
+        )
+    }
+}
+
+private struct SidebarLiveDock: View {
+    @Environment(TelemetryHub.self) private var telemetryHub
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let action: () -> Void
+
+    var body: some View {
+        let progress = telemetryHub.progress
+        let isActive = progress.isActive
+        let accent: Color = {
+            switch progress.activeTaskState?.phase {
+            case .waitingForApproval, .waitingForInput: return .orange
+            case .running, .none: return BrandPalette.accent
+            }
+        }()
+        return Button(action: action) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    ContinuumPulseDot(color: isActive ? accent : Color.secondary.opacity(0.5), active: isActive, dotSize: 6.5)
+                    Group {
+                        if isActive {
+                            Text(LocalizedStringKey(progress.sourceHeadline))
+                        } else {
+                            Text("实时联动就绪")
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    Spacer(minLength: 4)
+                    if isActive {
+                        let stageTag: String = {
+                            if progress.activeTaskState?.phase == .waitingForApproval { return "待审批" }
+                            if progress.activeTaskState?.phase == .waitingForInput { return "待确认" }
+                            if progress.totalActiveCount > 1 { return "\(progress.totalActiveCount) 并行" }
+                            return progress.latestActivityKind?.capsuleLabel ?? "运行中"
+                        }()
+                        Text(LocalizedStringKey(stageTag))
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(accent.opacity(0.14), in: Capsule())
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                Group {
+                    if isActive {
+                        Text(LocalizedStringKey(progress.activityStepLabel))
+                    } else if telemetryHub.connectedSourcesLabel.isEmpty {
+                        Text("等待接入开发软件")
+                    } else {
+                        Text("已连接 \(telemetryHub.connectedSourcesLabel)")
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .continuumGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .cohesiveInteractive(cornerRadius: 14)
+        .animation(TokenfieldMotion.interactive(reduceMotion: reduceMotion), value: isActive)
+    }
+}
+
 private struct ContinuumSidebarItem: View {
     let title: String
     let symbol: String
@@ -707,7 +726,7 @@ private struct ContinuumSidebarItem: View {
     let badgeText: String?
     let livePulse: Bool
     let isSelected: Bool
-    let namespace: Namespace.ID
+    let selectionNamespace: Namespace.ID
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -722,7 +741,7 @@ private struct ContinuumSidebarItem: View {
                         Capsule(style: .continuous)
                             .fill(BrandPalette.accent)
                             .frame(width: 3, height: 16)
-                            .matchedGeometryEffect(id: "sidebar-active-spine", in: namespace)
+                            .matchedGeometryEffect(id: "sidebar.rail", in: selectionNamespace)
                     } else {
                         Color.clear.frame(width: 3, height: 16)
                     }
@@ -766,21 +785,19 @@ private struct ContinuumSidebarItem: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 if isSelected {
-                    // Clean translucent accent pill inside system glass sidebar (avoids glass-on-glass GPU cost).
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(BrandPalette.accent.opacity(scheme == .dark ? 0.22 : 0.13))
                         .overlay(
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .strokeBorder(BrandPalette.accent.opacity(scheme == .dark ? 0.32 : 0.20), lineWidth: 0.75)
                         )
-                        .matchedGeometryEffect(id: "sidebar-active-bg", in: namespace)
+                        .matchedGeometryEffect(id: "sidebar.pill", in: selectionNamespace)
                 } else if isHovered {
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .fill(Color.primary.opacity(scheme == .dark ? 0.08 : 0.055))
                 }
             }
             .offset(x: !isSelected && isHovered && !reduceMotion ? 2 : 0)
-            .animation(TokenfieldMotion.selection(reduceMotion: reduceMotion), value: isSelected)
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -825,6 +842,10 @@ private struct TransparentWindowToolbarModifier: ViewModifier {
 }
 #endif
 
+private struct PageActiveKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
 private struct JumpToTabKey: EnvironmentKey {
     static let defaultValue: ((Int) -> Void)? = nil
 }
@@ -834,6 +855,11 @@ private struct StartWalkthroughKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+    var isPageActive: Bool {
+        get { self[PageActiveKey.self] }
+        set { self[PageActiveKey.self] = newValue }
+    }
+
     var tokenfieldJumpToTab: ((Int) -> Void)? {
         get { self[JumpToTabKey.self] }
         set { self[JumpToTabKey.self] = newValue }

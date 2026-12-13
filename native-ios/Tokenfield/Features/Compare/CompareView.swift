@@ -69,7 +69,6 @@ struct CompareView: View {
         } content: { width in
             compareBody(width: width)
         }
-        .localizedNavigationTitle("比价").nativeInlineTitle()
         #else
         ExperiencePage { width in
             compareBody(width: width)
@@ -218,7 +217,8 @@ struct CompareView: View {
                         .modifier(NativeNumericFeedback())
                 }
                 Slider(value: $uses, in: 10...maxUses, step: 10) { Text("每月使用次数") }
-                    .tint(BrandPalette.accent)
+                    .labelsHidden()
+                    .accessibilityLabel("每月使用次数")
                     .accessibilityValue("\(Int(uses)) 次")
                     .accessibilityIdentifier("compare.uses")
                     .onChange(of: intensity) { _, _ in uses = min(uses, maxUses) }

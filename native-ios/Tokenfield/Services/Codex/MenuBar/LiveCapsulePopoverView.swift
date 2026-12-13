@@ -58,13 +58,19 @@ struct LiveCapsulePopoverView: View {
                 quotaStrip
             }
 
+            if !model.thirdPartyReports.isEmpty {
+                Divider()
+                TimelineView(.periodic(from: .now, by: 20)) { timeline in
+                    thirdPartyQuotaStrip(now: timeline.date)
+                }
+            }
+
             Divider()
 
             footerBar
         }
         .padding(14)
-        .frame(width: 340)
-        .environment(\.locale, AppLocalization.locale(for: appLanguage))
+        .frame(width: 356)
     }
 
     // MARK: - Header
@@ -81,10 +87,12 @@ struct LiveCapsulePopoverView: View {
                 Text(headerTitle(count: count, hasAlert: hasAlert))
                     .font(.headline)
                     .foregroundStyle(.primary)
-                Text(AppLocalization.localize(count > 0 ? "点击任务可直接切回对应窗口" : "已连接 \(model.connectedSources)"))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if count == 0 || !activeSessions.contains(where: { $0.source.isThirdParty }) {
+                    Text(AppLocalization.localize(count > 0 ? "点击任务可直接切回对应窗口" : "已连接 \(model.connectedSources)"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 6)
@@ -110,7 +118,7 @@ struct LiveCapsulePopoverView: View {
 
     private func attentionCard(_ item: LiveIslandStatusItemController.SessionItem) -> some View {
         Button {
-            onFocusHost(item.source)
+            openTask(item)
         } label: {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(alignment: .center, spacing: 6) {
@@ -118,7 +126,7 @@ struct LiveCapsulePopoverView: View {
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(BrandPalette.warning)
 
-                    Text(agentName(item.source))
+                    Text(item.source.displayName)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(BrandPalette.warning)
                         .padding(.horizontal, 7)
@@ -132,7 +140,7 @@ struct LiveCapsulePopoverView: View {
                     Spacer(minLength: 4)
 
                     HStack(spacing: 3) {
-                        Text("去处理")
+                        Text(item.source.isThirdParty ? LocalizedStringKey("详情") : "去处理")
                         Image(systemName: "arrow.up.forward")
                             .font(.caption2.weight(.bold))
                     }
@@ -143,10 +151,12 @@ struct LiveCapsulePopoverView: View {
                     .background(BrandPalette.warning, in: Capsule())
                 }
 
-                Text(item.title)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                if !item.source.isThirdParty {
+                    Text(item.title)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
 
                 Text(AppLocalization.localize(item.permissionSummary ?? item.detail))
                     .font(.callout)
@@ -167,14 +177,14 @@ struct LiveCapsulePopoverView: View {
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help("点击直接切回 \(HostAppActivator.displayTargetName(for: item.source)) 审批或授权")
+        .help(item.source.isThirdParty ? AppLocalization.tr("打开实时进度") : "点击直接切回 \(item.source.displayName) 审批或授权")
     }
 
     // MARK: - Running Task Card
 
     private func activeTaskCard(_ item: LiveIslandStatusItemController.SessionItem) -> some View {
         Button {
-            onFocusHost(item.source)
+            openTask(item)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center, spacing: 6) {
@@ -182,17 +192,19 @@ struct LiveCapsulePopoverView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(BrandPalette.accent)
 
-                    Text(agentName(item.source))
+                    Text(item.source.displayName)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(BrandPalette.accent)
 
-                    Text("·")
-                        .foregroundStyle(.tertiary)
+                    if !item.source.isThirdParty {
+                        Text("·")
+                            .foregroundStyle(.tertiary)
 
-                    Text(item.title)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        Text(item.title)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
 
                     Spacer(minLength: 4)
 
@@ -233,7 +245,7 @@ struct LiveCapsulePopoverView: View {
             .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help("点击切回 \(HostAppActivator.displayTargetName(for: item.source)) 窗口")
+        .help(item.source.isThirdParty ? AppLocalization.tr("打开实时进度") : "点击切回 \(item.source.displayName) 窗口")
     }
 
     private var standbyCard: some View {
@@ -266,99 +278,184 @@ struct LiveCapsulePopoverView: View {
 
     // MARK: - Quota Strip
 
+    private var antigravityFiveHour: AntigravityQuotaWindow? {
+        guard let window = model.antigravityQuota?.fiveHour, window.isCurrent(at: Date()) else { return nil }
+        return window
+    }
+
+    private var antigravityTodayTokens: Int64 {
+        model.antigravityQuota?.todayUsage?.effectiveTotalTokens ?? 0
+    }
+
     private var hasQuotaSection: Bool {
         model.fiveHourRemaining != nil
             || model.weeklyRemaining != nil
-            || (model.antigravityQuota?.hasAnyUsage == true)
+            || antigravityFiveHour != nil
+            || antigravityTodayTokens > 0
     }
 
     private var quotaStrip: some View {
-        let agyFive = model.antigravityQuota?.fiveHour?.isCurrent(at: Date()) == true ? model.antigravityQuota?.fiveHour : nil
-        return HStack(spacing: 8) {
+        VStack(spacing: 6) {
             if let five = model.fiveHourRemaining {
-                quotaChip(title: "Codex 5h", value: "\(Int(five.rounded()))%", warning: five <= 20)
+                quotaChip(title: "Codex 5 小时剩余额度", value: "\(Int(five.rounded()))%", warning: five <= 20)
             }
             if let weekly = model.weeklyRemaining {
-                quotaChip(title: "Codex 7d", value: "\(Int(weekly.rounded()))%", warning: weekly <= 20)
+                quotaChip(title: "Codex 7 天剩余额度", value: "\(Int(weekly.rounded()))%", warning: weekly <= 20)
             }
-            if let agyFive {
-                quotaChip(title: "AGY 5h", value: "\(Int(agyFive.remainingPercent.rounded()))%", warning: agyFive.remainingPercent <= 20)
-            } else if let today = model.antigravityQuota?.todayUsage, today.effectiveTotalTokens > 0 {
-                quotaChip(title: "AGY 今日", value: AntigravityQuotaBridgeSnapshot.formatTokens(today.effectiveTotalTokens), warning: false)
+            if let window = antigravityFiveHour {
+                quotaChip(title: "Antigravity 5 小时剩余额度", value: "\(Int(window.remainingPercent.rounded()))%", warning: window.remainingPercent <= 20)
+            } else if antigravityTodayTokens > 0 {
+                quotaChip(title: "Antigravity 今日用量", value: AntigravityQuotaBridgeSnapshot.formatTokens(antigravityTodayTokens), warning: false)
             }
         }
     }
 
-    private func quotaChip(title: String, value: String, warning: Bool) -> some View {
-        let tone = warning ? BrandPalette.warning : BrandPalette.accent
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(LocalizedStringKey(title))
-                .font(.caption)
+    private func quotaChip(title: LocalizedStringKey, value: String, warning: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Text(value)
-                .font(.title3.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text(verbatim: value)
+                .font(.headline)
                 .monospacedDigit()
-                .foregroundStyle(warning ? tone : .primary)
-                .lineLimit(1)
+                .foregroundStyle(warning ? BrandPalette.warning : .primary)
+                .fixedSize()
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             Color.primary.opacity(scheme == .dark ? 0.08 : 0.045),
             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
         )
+        .accessibilityElement(children: .combine)
+    }
+
+    private func thirdPartyQuotaStrip(now: Date) -> some View {
+        Button(action: onOpenDashboard) {
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Array(model.thirdPartyReports.prefix(3))) { report in
+                    HStack(spacing: 6) {
+                        Text(report.displayName).fontWeight(.medium)
+                        Spacer(minLength: 4)
+                        if let quota = report.quotaWindows.first(where: { $0.isCurrent(at: now) }) {
+                            Text(quota.label).foregroundStyle(.secondary)
+                            Text(AgentBridgeUsageLabels.quotaValue(quota)).monospacedDigit()
+                        } else if let today = report.usage(for: now) {
+                            Text(AgentBridgeUsageLabels.dailyValue(today)).monospacedDigit()
+                        } else if !report.quotaWindows.isEmpty {
+                            Text("上次额度 · 待更新").foregroundStyle(.secondary)
+                        } else {
+                            Text("本机暂无今日用量").foregroundStyle(.secondary)
+                        }
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                    }
+                    .lineLimit(1)
+                }
+                if model.thirdPartyReports.count > 3 {
+                    Text("查看全部第三方 Agent")
+                        .foregroundStyle(BrandPalette.accent)
+                }
+            }
+            .font(.caption)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("agent-bridge.menu-bar-usage")
     }
 
     // MARK: - Footer
 
     private var footerBar: some View {
-        HStack(spacing: 7) {
-            Button(action: onOpenDashboard) {
-                Label("打开主界面", systemImage: "square.grid.2x2")
-                    .font(.subheadline.weight(.medium))
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+        Group {
+            if #available(macOS 26.0, *) {
+                GlassEffectContainer(spacing: 6) {
+                    HStack(spacing: 7) {
+                        Button(action: onOpenDashboard) {
+                            Label("打开主界面", systemImage: "square.grid.2x2")
+                                .font(.subheadline.weight(.medium))
+                        }
+                        .buttonStyle(.glassProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .tint(BrandPalette.control)
 
-            Spacer()
+                        Spacer()
 
-            Button(action: onRefresh) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.subheadline)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("刷新状态与额度")
+                        Button(action: onRefresh) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.subheadline)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .help("刷新状态与额度")
 
-            Button(action: onOpenSettings) {
-                Image(systemName: "gearshape")
-                    .font(.subheadline)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("设置")
+                        Button(action: onOpenSettings) {
+                            Image(systemName: "gearshape")
+                                .font(.subheadline)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .help("设置")
 
-            Button(action: onQuitApp) {
-                Image(systemName: "power")
-                    .font(.subheadline)
+                        Button(action: onQuitApp) {
+                            Image(systemName: "power")
+                                .font(.subheadline)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .help("退出额度终端")
+                    }
+                }
+            } else {
+                HStack(spacing: 7) {
+                    Button(action: onOpenDashboard) {
+                        Label("打开主界面", systemImage: "square.grid.2x2")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                    Spacer()
+
+                    Button(action: onRefresh) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("刷新状态与额度")
+
+                    Button(action: onOpenSettings) {
+                        Image(systemName: "gearshape")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("设置")
+
+                    Button(action: onQuitApp) {
+                        Image(systemName: "power")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("退出额度终端")
+                }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .help("退出额度终端")
         }
     }
 
     // MARK: - Helpers
 
-    private func agentName(_ source: DevTaskSource) -> String {
-        switch source {
-        case .antigravity: return "Antigravity"
-        case .codex: return "Codex"
-        case .claudeCode: return "Claude Code"
-        case .geminiCLI: return "Gemini CLI"
-        case .cursor: return "Cursor"
+    private func openTask(_ item: LiveIslandStatusItemController.SessionItem) {
+        if item.source.isThirdParty {
+            onOpenDashboard()
+        } else {
+            onFocusHost(item.source)
         }
     }
 

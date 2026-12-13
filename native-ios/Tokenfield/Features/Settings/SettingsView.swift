@@ -17,11 +17,16 @@ struct SettingsView: View {
     @Environment(DynamicIslandPreferences.self) private var island
     @Environment(CodexMenuBarPreferences.self) private var menuBarPreferences
     @Environment(AgentVisibilityPreferences.self) private var agentVisibility
+    @Environment(AgentBridgeMonitorStore.self) private var agentBridge
     @Environment(GitHubCardPublisherStore.self) private var githubCard
     @State private var selectingSyncFolder = false
     @State private var candidateSyncFolder: URL?
     @State private var confirmingSyncFolder = false
     @State private var syncPickerIssue: String?
+    @State private var showingQuotaAlerts = false
+    @State private var editingAgentSource: DevTaskSource?
+    @State private var editingAgentDisplayName = ""
+    @State private var editingAgentShortTag = ""
     @State private var launchAndDock = MacLaunchAndDockManager.shared
     #endif
     @AppStorage("appearance") private var appearance = "system"
@@ -52,6 +57,7 @@ struct SettingsView: View {
         .onAppear { editing.receive(store.settings) }
         .onChange(of: store.settings) { _, value in editing.receive(value) }
         .onChange(of: appLanguage) { _, next in
+            AppLocalization.applyLanguagePreference(next)
             let targetCurrency = SystemLocaleDefaults.defaultCurrency(forLanguagePreference: next)
             if store.settings.displayCurrency != targetCurrency {
                 _ = store.setDisplayCurrency(targetCurrency)
@@ -84,16 +90,16 @@ struct SettingsView: View {
         } content: { width in
             let wide = width >= 760 && !typeSize.isAccessibilitySize
             VStack(alignment: .leading, spacing: 16) {
-                AdaptiveColumns(wide: wide) {
+                AdaptiveColumns(wide: wide, width: width) {
                     VStack(spacing: 16) {
                         macAppearanceAndLaunchCard
                         macIslandAndMenuBarCard
+                        macSyncAndBackupCard
                     }
                 } trailing: {
                     VStack(spacing: 16) {
                         macAgentVisibilityCard
                         macUsageAndAlertsCard
-                        macSyncAndBackupCard
                         if billingPlanningEnabled {
                             macCatalogAndReportCard
                         }
@@ -120,6 +126,17 @@ struct SettingsView: View {
         } message: {
             Text("Tokenfield 会在「\(candidateSyncFolder?.lastPathComponent ?? "")」中合并账本与 Codex 额度摘要。请确认这是你自己的私有文件夹。")
         }
+        .sheet(isPresented: $showingQuotaAlerts) {
+            CodexQuotaAlertSettingsView()
+        }
+        .sheet(isPresented: Binding(
+            get: { editingAgentSource != nil },
+            set: { if !$0 { editingAgentSource = nil } }
+        )) {
+            if let source = editingAgentSource {
+                agentLabelEditorSheet(for: source)
+            }
+        }
     }
 
     private var macAppearanceAndLaunchCard: some View {
@@ -131,8 +148,10 @@ struct SettingsView: View {
                     .init("light", title: "浅色", symbol: "sun.max"),
                     .init("dark", title: "深色", symbol: "moon")
                 ],
-                selection: $appearance
+                selection: $appearance,
+                expandsHorizontally: true
             )
+            .accessibilityLabel("外观")
             .accessibilityIdentifier("settings.appearance")
 
             VStack(alignment: .leading, spacing: 6) {
@@ -145,9 +164,25 @@ struct SettingsView: View {
                         .init("zh-Hans", title: "简体中文"),
                         .init("en", title: "English")
                     ],
-                    selection: $appLanguage
+                    selection: $appLanguage,
+                    expandsHorizontally: true
                 )
+                .accessibilityLabel("应用语言")
                 .accessibilityIdentifier("settings.language")
+                if AppLocalization.needsRestart(for: appLanguage) {
+                    HStack(spacing: 8) {
+                        Text("切换语言将在重启应用后生效")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        Button("立即重启") {
+                            AppLocalization.relaunchApp()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(.top, 2)
+                }
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -175,8 +210,10 @@ struct SettingsView: View {
                             _ = store.setDisplayCurrency(currency)
                             editing.receive(store.settings)
                         }
-                    )
+                    ),
+                    expandsHorizontally: true
                 )
+                .accessibilityLabel("默认显示币种")
                 .accessibilityIdentifier("settings.display-currency")
                 Text("1 USD ≈ ¥\(store.settings.usdRate.formatted(.number.precision(.fractionLength(2)))) · 100 JPY ≈ ¥\((store.settings.jpyRate * 100).formatted(.number.precision(.fractionLength(2))))")
                     .font(.caption2.monospacedDigit())
@@ -200,8 +237,10 @@ struct SettingsView: View {
                     selection: Binding(
                         get: { BrandThemeStore.shared.tone },
                         set: { BrandThemeStore.shared.tone = $0 }
-                    )
+                    ),
+                    expandsHorizontally: true
                 )
+                .accessibilityLabel("主题强调色")
                 .accessibilityIdentifier("settings.accent-tone")
 
                 HStack(spacing: 8) {
@@ -351,15 +390,16 @@ struct SettingsView: View {
     }
 
     private var macAgentVisibilityCard: some View {
-        ContinuumCard(padding: 18, cornerRadius: 18) {
+        let discovered = agentBridge.discoveredAgents
+        return ContinuumCard(padding: 18, cornerRadius: 18) {
             SettingsCardHeader(title: "显示的 Agent", symbol: "slider.horizontal.3")
-            Text("单独开关要在实时进度、菜单栏胶囊、算力日历与快捷发送中显示的 AI 工具。")
+            Text("单独开关要在实时进度、菜单栏胶囊与 GitHub 卡片中显示的 AI 工具。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
             VStack(spacing: 10) {
-                ForEach(DevTaskSource.allCases, id: \.self) { source in
+                ForEach(DevTaskSource.allCases, id: \.rawValue) { source in
                     HStack(spacing: 10) {
                         Image(systemName: source.symbolName)
                             .font(.caption.weight(.semibold))
@@ -370,22 +410,283 @@ struct SettingsView: View {
                                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                             )
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(source.displayName)
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(agentVisibility.displayName(for: source))
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Text(agentVisibility.shortTag(for: source))
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                            }
                             Text(LocalizedStringKey(AgentVisibilityPreferences.subtitle(for: source)))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .layoutPriority(1)
                         Spacer(minLength: 8)
+                        Button {
+                            beginEditingAgentLabels(for: source)
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("修改名称与菜单栏简称")
+                        .accessibilityIdentifier("settings.agent-label.\(source.rawValue)")
+
                         Toggle("", isOn: agentVisibility.binding(for: source))
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .accessibilityIdentifier("settings.agent-visibility.\(source.rawValue)")
                     }
                 }
+
+                if !discovered.isEmpty {
+                    Divider()
+                        .padding(.vertical, 2)
+                    ForEach(discovered) { agent in
+                        discoveredThirdPartyAgentRow(agent)
+                    }
+                }
+            }
+            Divider()
+            agentBridgeSettings
+        }
+    }
+
+    private func discoveredThirdPartyAgentRow(_ agent: DiscoveredThirdPartyAgent) -> some View {
+        let enabled = agentVisibility.isEnabled(agent.source)
+        let liveReport = agentBridge.report(for: agent.id)
+        let now = Date()
+        let activeCount = liveReport?.activeSessions(at: now).count ?? 0
+        let subtitle: String = {
+            if activeCount > 0 {
+                return "正在运行（\(activeCount) 项任务）· 实时监测、菜单栏与 GitHub 卡片"
+            }
+            if let today = liveReport?.usage(for: now) {
+                return "今日 \(AgentBridgeUsageLabels.dailyValue(today)) · 实时监测、菜单栏与 GitHub 卡片"
+            }
+            return "已接入 · 实时监测、菜单栏胶囊与 GitHub 卡片"
+        }()
+
+        return HStack(spacing: 10) {
+            Image(systemName: agent.source.symbolName)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(enabled ? BrandPalette.accent : .secondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    (enabled ? BrandPalette.accent : Color.secondary).opacity(0.11),
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(agentVisibility.displayName(for: agent.source))
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                    Text(agentVisibility.shortTag(for: agent.source))
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                    Text("已接入")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(BrandPalette.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(BrandPalette.accent.opacity(0.12), in: Capsule())
+                }
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 8)
+            Menu {
+                Button("修改名称与简称…") {
+                    beginEditingAgentLabels(for: agent.source)
+                }
+                Button("刷新状态") {
+                    Task { await agentBridge.refresh() }
+                }
+                Divider()
+                Button("移除此 Agent", role: .destructive) {
+                    agentBridge.forgetDiscoveredAgent(id: agent.id)
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityIdentifier("settings.third-party-agent.manage.\(agent.id)")
+
+            Toggle("", isOn: agentVisibility.binding(for: agent.source))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("settings.agent-visibility.\(agent.source.rawValue)")
+        }
+    }
+
+    private func beginEditingAgentLabels(for source: DevTaskSource) {
+        editingAgentSource = source
+        editingAgentDisplayName = agentVisibility.customDisplayName(for: source)
+        editingAgentShortTag = agentVisibility.customShortTag(for: source)
+    }
+
+    private func agentLabelEditorSheet(for source: DevTaskSource) -> some View {
+        let defaultName = source.displayName
+        let defaultTag = AgentVisibilityPreferences.defaultShortTag(
+            for: source,
+            resolvedDisplayName: editingAgentDisplayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? defaultName
+                : editingAgentDisplayName
+        )
+        let previewTag = editingAgentShortTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? defaultTag
+            : String(editingAgentShortTag.trimmingCharacters(in: .whitespacesAndNewlines).prefix(12))
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(systemName: source.symbolName)
+                    .foregroundStyle(BrandPalette.accent)
+                Text("自定义名称与菜单栏简称")
+                    .font(.headline)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("显示名称（概览 / 实时进度 / GitHub 卡片）")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField(defaultName, text: $editingAgentDisplayName)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("菜单栏简称（留空默认 \(defaultTag)）")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField(defaultTag, text: $editingAgentShortTag)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+            }
+
+            HStack(spacing: 6) {
+                Text("菜单栏预览：")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Image(systemName: source.symbolName)
+                        .font(.caption.weight(.semibold))
+                    Text("\(previewTag)·思考")
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(0.08), in: Capsule())
+            }
+
+            Divider()
+
+            HStack {
+                if agentVisibility.hasCustomLabels(for: source) || !editingAgentDisplayName.isEmpty || !editingAgentShortTag.isEmpty {
+                    Button("恢复默认") {
+                        agentVisibility.resetCustomLabels(for: source)
+                        editingAgentSource = nil
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Spacer()
+                Button("取消") {
+                    editingAgentSource = nil
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    agentVisibility.setCustomLabels(
+                        for: source,
+                        displayName: editingAgentDisplayName,
+                        shortTag: editingAgentShortTag
+                    )
+                    editingAgentSource = nil
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+    }
+
+    private var agentBridgeSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("第三方 Agent · 本机只读").font(.subheadline.weight(.semibold))
+            ThirdPartyAgentPromptView()
+            Divider()
+            Text("已有目录连接")
+                .font(.subheadline.weight(.medium))
+            Text("选择 Agent 已有的数据目录，查看本机记录和用量。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(LocalAgentKind.allCases) { kind in
+                localAgentRow(kind)
+            }
+        }
+    }
+
+    private func localAgentRow(_ kind: LocalAgentKind) -> some View {
+        let directory = agentBridge.directory(for: kind)
+        let connecting = agentBridge.isConnecting(kind)
+        let path = directory.map { ($0.path as NSString).abbreviatingWithTildeInPath } ?? "~/\(kind.defaultDirectory)"
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(kind.displayName).font(.subheadline.weight(.medium))
+                    Text(path)
+                        .font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        .help(path)
+                }
+                Spacer(minLength: 6)
+                if directory != nil {
+                    Toggle("显示 \(kind.displayName)", isOn: agentVisibility.binding(for: kind.source))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("settings.local-agent.visible.\(kind.id)")
+
+                    Menu {
+                        Button("更换数据目录…") { agentBridge.chooseDirectory(for: kind) }
+                        Button("断开") { agentBridge.disconnect(kind) }
+                    } label: {
+                        Label("管理连接", systemImage: "ellipsis.circle")
+                            .labelStyle(.iconOnly)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(connecting)
+                    .accessibilityIdentifier("settings.local-agent.manage.\(kind.id)")
+                } else {
+                    Button("选择目录…") { agentBridge.chooseDirectory(for: kind) }
+                        .buttonStyle(.bordered)
+                        .disabled(connecting)
+                        .accessibilityIdentifier("settings.local-agent.choose.\(kind.id)")
+                }
+            }
+            if connecting {
+                Text("正在读取本机记录…").font(.caption).foregroundStyle(.secondary)
+            } else if let issue = agentBridge.issue(for: kind) {
+                Text(issue).font(.caption).foregroundStyle(.orange)
+            } else if directory != nil, agentBridge.hasSkippedFiles(kind) {
+                Text("有文件暂时无法读取。").font(.caption).foregroundStyle(.orange)
+            } else if directory != nil, !agentBridge.hasRecords(kind) {
+                Text("所选目录暂无可识别的会话或用量。").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -406,7 +707,7 @@ struct SettingsView: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(island.isNativeActive ? .primary : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer()
+                Spacer(minLength: 4)
                 if !island.areSystemActivitiesEnabled {
                     Button("系统设置") { PlatformSettings.openNotifications(using: openURL) }
                         .buttonStyle(ContinuumGlassButtonStyle())
@@ -414,22 +715,41 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            CohesiveSegmentedBar(
-                items: DynamicIslandPreferences.Mode.allCases.map { .init($0, title: $0.shortTitle) },
-                selection: $islandBind.mode
-            )
-            .accessibilityIdentifier("settings.dynamic-island.mode")
-
-            Text(LocalizedStringKey(island.mode.detail))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("启用菜单栏胶囊")
+                        .font(.subheadline.weight(.medium))
+                    Text("使用原生加宽菜单栏胶囊，支持最多 4 项并发任务分格展示，点击展开实时进度与额度面板。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 10)
+                Toggle("启用菜单栏胶囊", isOn: $islandBind.isEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("settings.dynamic-island.mode")
+            }
 
             Divider()
 
-            if island.mode == .menuBarCapsule || island.mode == .menuBarOnTask {
+            if island.isEnabled {
+                Toggle(isOn: $islandBind.autoHideWhenIdle) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("空闲时自动隐藏")
+                            .font(.subheadline.weight(.medium))
+                        Text("已监测的 Agent 全部空闲 \(DynamicIslandPreferences.idleHideDelaySeconds) 秒后隐藏。有新任务、待审批或待回复时自动显示。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("settings.dynamic-island.auto-hide")
+
                 HStack {
                     Text("灵动胶囊实时预览").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                     Spacer()
@@ -471,6 +791,16 @@ struct SettingsView: View {
         ContinuumCard(padding: 18, cornerRadius: 18) {
             SettingsCardHeader(title: "通知与外部账单", symbol: "bell")
             VStack(spacing: 2) {
+                Button {
+                    showingQuotaAlerts = true
+                } label: {
+                    SettingsLinkRow(
+                        title: "额度低位与重置提醒",
+                        subtitle: "配置 5h / 7d 剩余 20% / 10% 低位预警与临近重置防浪费提醒",
+                        symbol: "gauge.with.dots.needle.33percent"
+                    )
+                }.buttonStyle(.plain).accessibilityIdentifier("settings.quota-alerts")
+
                 NavigationLink(value: MacDetailRoute.codexApprovalReminders) {
                     SettingsLinkRow(title: "Codex 审批提醒", subtitle: "需要人工批准时发出 Mac 通知", symbol: "hand.raised")
                 }.buttonStyle(.plain).accessibilityIdentifier("settings.codex-approval-reminders")
@@ -594,81 +924,84 @@ struct SettingsView: View {
         }
     }
 
-    /// Ultra-compact single-line footer replacing the verbose 4-row About card.
+    /// Clean aligned single-line footer (user-facing version omits internal Build number).
     private var macCompactAboutBar: some View {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.5.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "45"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.2beta1"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "11"
         let readiness = AppDistributionReadiness(
             version: version,
             build: build,
             isDeveloperIDSigned: false,
             sparkleFeedConfigured: false
         )
-        return HStack(spacing: 12) {
-            Text("额度终端 \(version) (\(build))")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .help(readiness.channelSummary)
+        return ContinuumCard(padding: 14, cornerRadius: 16) {
+            HStack(alignment: .center, spacing: 12) {
+                Text("额度终端 \(version)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .help(readiness.channelSummary)
 
-            Button {
-                if let release = updateService.availableRelease, let url = URL(string: release.downloadURL) {
-                    openURL(url)
-                } else {
-                    Task { await updateService.checkNow() }
-                }
-            } label: {
-                switch updateService.state {
-                case .checking:
-                    HStack(spacing: 4) {
-                        ProgressView().controlSize(.mini)
-                        Text("检查中…")
+                Button {
+                    if let release = updateService.availableRelease, let url = URL(string: release.downloadURL) {
+                        openURL(url)
+                    } else {
+                        Task { await updateService.checkNow() }
                     }
-                case .upToDate:
-                    Label("已是最新", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(BrandPalette.signal)
-                case .updateAvailable(let release):
-                    Label("有新版 \(release.version) ↗", systemImage: "arrow.down.circle.fill")
-                        .foregroundStyle(BrandPalette.accent)
-                case .failed:
-                    Label("重试检查", systemImage: "arrow.clockwise")
+                } label: {
+                    switch updateService.state {
+                    case .checking:
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("检查中…")
+                        }
+                    case .upToDate:
+                        Label("已是最新", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(BrandPalette.signal)
+                    case .updateAvailable(let release):
+                        Label("有新版 \(release.version) ↗", systemImage: "arrow.down.circle.fill")
+                            .foregroundStyle(BrandPalette.accent)
+                    case .failed:
+                        Label("重试检查", systemImage: "arrow.clockwise")
+                            .foregroundStyle(.secondary)
+                    case .idle:
+                        Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(BrandPalette.accent)
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.medium))
+                .accessibilityIdentifier("settings.check-updates")
+
+                Spacer(minLength: 12)
+
+                HStack(alignment: .center, spacing: 8) {
+                    NavigationLink("使用指南", value: MacDetailRoute.gettingStartedGuide)
+                        .buttonStyle(.plain)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                case .idle:
-                    Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
-                        .foregroundStyle(BrandPalette.accent)
+                        .accessibilityIdentifier("settings.guide")
+                    Text("·").font(.caption).foregroundStyle(.tertiary)
+                    NavigationLink("关于", value: MacDetailRoute.about)
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings.about")
+                    Text("·").font(.caption).foregroundStyle(.tertiary)
+                    NavigationLink("隐私", value: MacDetailRoute.privacy)
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings.privacy")
+                    Text("·").font(.caption).foregroundStyle(.tertiary)
+                    NavigationLink("免责声明", value: MacDetailRoute.disclaimer)
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings.disclaimer")
                 }
             }
-            .buttonStyle(.plain)
-            .font(.caption.weight(.medium))
-            .accessibilityIdentifier("settings.check-updates")
-
-            Spacer()
-            NavigationLink("使用指南", value: MacDetailRoute.gettingStartedGuide)
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("settings.guide")
-            Text("·").font(.caption).foregroundStyle(.tertiary)
-            NavigationLink("关于", value: MacDetailRoute.about)
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("settings.about")
-            Text("·").font(.caption).foregroundStyle(.tertiary)
-            NavigationLink("隐私", value: MacDetailRoute.privacy)
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("settings.privacy")
-            Text("·").font(.caption).foregroundStyle(.tertiary)
-            NavigationLink("免责声明", value: MacDetailRoute.disclaimer)
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("settings.disclaimer")
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
     #endif
 

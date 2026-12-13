@@ -77,7 +77,7 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         var weeklyRemaining: Double?
         var weeklyResetsAt: Date?
         var antigravityQuota: AntigravityQuotaBridgeSnapshot?
-        var apiBudgetSummary: SharedUsageSummary.BudgetSummary?
+        var thirdPartyReports: [AgentBridgeReport] = []
         var connectedSources = "Antigravity · Codex"
         var enabledSources: [DevTaskSource] = DevTaskSource.allCases
 
@@ -96,6 +96,7 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
     private let publishStatus: (Bool, String) -> Void
 
     private var mode: DynamicIslandPreferences.Mode = .menuBarCapsule
+    private var autoHideWhenIdle = true
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private let model = PopoverModel()
@@ -111,12 +112,15 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
     private var latestGeminiCLIConnected = false
     private var latestCursor: ExternalAgentMonitorSnapshot?
     private var latestCursorConnected = false
-    private var latestAPIBudget: SharedUsageSummary.BudgetSummary?
+    private var latestThirdPartyReports: [AgentBridgeReport] = []
     private var connectedSourcesLabel = "Antigravity · Codex"
+    private var shortTagResolver: (DevTaskSource) -> String = { AgentVisibilityPreferences.defaultShortTag(for: $0) }
 
     private var wasTaskActive = false
     private var inCompletionFlash = false
     private var isPreviewing = false
+    private var idleHideTask: Task<Void, Never>?
+    private var idleHideDelayElapsed = false
     private var lastPopoverClosedAt: Date?
     private var flashTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
@@ -179,7 +183,7 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
             Task { @MainActor in self?.healAfterEnvironmentChange(refreshData: false) }
         }
         // After macOS login, menu bar managers (e.g. Bartender) may launch a few seconds later;
-        // re-assert visibility gently so the capsule always stays visible after cold boot.
+        // Reconcile the capsule after the menu bar manager has settled.
         bootHealTask = Task { @MainActor [weak self] in
             for delay in [3, 6] {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
@@ -194,9 +198,6 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
             closePopover()
         }
         guard isEnabledMode else { return }
-        if let item = statusItem, !item.isVisible {
-            item.isVisible = true
-        }
         reconcileVisibilityAndContent()
         renderPill(force: true)
         if refreshData {
@@ -204,8 +205,11 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         }
     }
 
-    func setMode(_ nextMode: DynamicIslandPreferences.Mode) {
+    func setMode(_ nextMode: DynamicIslandPreferences.Mode, autoHideWhenIdle: Bool) {
+        guard mode != nextMode || self.autoHideWhenIdle != autoHideWhenIdle else { return }
         mode = nextMode
+        self.autoHideWhenIdle = autoHideWhenIdle
+        resetIdleHideTimer()
         reconcileVisibilityAndContent()
     }
 
@@ -221,9 +225,10 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         geminiCLIConnected: Bool = false,
         cursorSnapshot: ExternalAgentMonitorSnapshot? = nil,
         cursorConnected: Bool = false,
-        apiBudgetSummary: SharedUsageSummary.BudgetSummary? = nil,
+        thirdPartyReports: [AgentBridgeReport] = [],
         connectedSources: String,
-        enabledSources: [DevTaskSource] = DevTaskSource.allCases
+        enabledSources: [DevTaskSource] = DevTaskSource.allCases,
+        shortTagResolver: ((DevTaskSource) -> String)? = nil
     ) {
         let nowActive = progress.isActive
         let previousSource = latestProgress?.sourceHeadline ?? connectedSources
@@ -238,25 +243,25 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         latestGeminiCLIConnected = geminiCLIConnected
         latestCursor = cursorSnapshot
         latestCursorConnected = cursorConnected
-        latestAPIBudget = apiBudgetSummary
+        latestThirdPartyReports = thirdPartyReports
         connectedSourcesLabel = connectedSources.isEmpty ? "额度终端" : connectedSources
+        if let shortTagResolver {
+            self.shortTagResolver = shortTagResolver
+        }
         if model.enabledSources != enabledSources {
             model.enabledSources = enabledSources
         }
 
-        if !wasTaskActive && nowActive {
+        let wasActive = wasTaskActive
+        wasTaskActive = nowActive
+        if isEnabledMode { refreshSessionsAndQuota(now: Date()) }
+        if !wasActive && nowActive {
             inCompletionFlash = false
             flashTask?.cancel()
-        } else if wasTaskActive && !nowActive, !isPreviewing, isEnabledMode {
+        } else if wasActive && !nowActive, !isPreviewing, isEnabledMode {
             startCompletionFlash(sourceLabel: previousSource)
         }
-        wasTaskActive = nowActive
-
-        if !isPreviewing && !inCompletionFlash {
-            reconcileVisibilityAndContent()
-        } else {
-            refreshSessionsAndQuota(now: Date())
-        }
+        reconcileVisibilityAndContent()
     }
 
     func triggerPreview() {
@@ -312,14 +317,20 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
     }
 
     func finish() {
+        mode = .disabled
         previewTask?.cancel()
         flashTask?.cancel()
         bootHealTask?.cancel()
+        resetIdleHideTimer()
         closePopover()
         removeStatusItem()
         if let appearanceObserver {
             DistributedNotificationCenter.default().removeObserver(appearanceObserver)
             self.appearanceObserver = nil
+        }
+        if let languageObserver {
+            NotificationCenter.default.removeObserver(languageObserver)
+            self.languageObserver = nil
         }
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
@@ -350,7 +361,6 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         model.headline = "开发任务已完成"
         model.subtitle = "\(model.sourceLabel) · 本轮任务已结束"
         model.taskCount = 0
-        refreshSessionsAndQuota(now: Date())
         ensureStatusItemInstalled()
         renderPill(force: true)
         emitStatus()
@@ -369,15 +379,24 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
             flashTask?.cancel()
             isPreviewing = false
             inCompletionFlash = false
+            resetIdleHideTimer()
             closePopover()
             removeStatusItem()
             return
         }
 
-        let now = Date()
-        refreshSessionsAndQuota(now: now)
+        let active = latestProgress?.activeTaskState
+        if active != nil {
+            resetIdleHideTimer()
+        } else if autoHideWhenIdle && mode == .menuBarCapsule {
+            startIdleHideTimerIfNeeded()
+        }
+        guard !isPreviewing && !inCompletionFlash else {
+            ensureStatusItemInstalled()
+            return
+        }
 
-        if let progress = latestProgress, let active = progress.activeTaskState {
+        if let progress = latestProgress, let active {
             switch active.phase {
             case .running:
                 model.phase = .running
@@ -401,10 +420,10 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
             return
         }
 
-        if mode == .menuBarOnTask {
-            closePopover()
-            removeStatusItem()
-            publishStatus(false, "仅任务时显示胶囊 · 当前空闲已自动隐藏")
+        let shouldHide = mode == .menuBarOnTask || (autoHideWhenIdle && idleHideDelayElapsed)
+        if shouldHide, popover?.isShown != true {
+            if statusItem?.isVisible == true { statusItem?.isVisible = false }
+            publishStatus(false, "菜单栏灵动胶囊已因空闲自动隐藏")
             return
         }
 
@@ -419,8 +438,29 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         emitStatus()
     }
 
+    private func startIdleHideTimerIfNeeded() {
+        guard idleHideTask == nil, !idleHideDelayElapsed else { return }
+        idleHideTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(DynamicIslandPreferences.idleHideDelaySeconds)) }
+            catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.idleHideTask = nil
+            self.idleHideDelayElapsed = true
+            self.reconcileVisibilityAndContent()
+        }
+    }
+
+    private func resetIdleHideTimer() {
+        idleHideTask?.cancel()
+        idleHideTask = nil
+        idleHideDelayElapsed = false
+    }
+
     private func ensureStatusItemInstalled() {
-        guard statusItem == nil else { return }
+        if let statusItem {
+            if !statusItem.isVisible { statusItem.isVisible = true }
+            return
+        }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.isVisible = true
         if let button = item.button {
@@ -444,7 +484,7 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
 
     private func emitStatus() {
         guard isEnabledMode else { return }
-        let active = statusItem != nil
+        let active = statusItem?.isVisible == true
         if active {
             let suffix = model.taskCount > 0 ? "（\(model.taskCount) 个活动）" : ""
             publishStatus(true, "菜单栏灵动胶囊已显示 · \(model.sourceLabel) · \(model.stepLabel)\(suffix)")
@@ -524,15 +564,19 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         lastPopoverClosedAt = Date()
-        renderPill(force: true)
+        // AppKit can call the delegate during an explicit hide. Reconcile after it has closed.
+        Task { @MainActor [weak self] in
+            self?.reconcileVisibilityAndContent()
+            self?.renderPill(force: true)
+        }
     }
 
     // MARK: - Data Projection
 
     private func refreshSessionsAndQuota(now: Date) {
         model.connectedSources = connectedSourcesLabel
-        model.apiBudgetSummary = latestAPIBudget
         model.antigravityQuota = latestAntigravityConnected ? latestAntigravity?.quotaBridge : nil
+        model.thirdPartyReports = latestThirdPartyReports
         if let summary = latestProgress?.statusSummary {
             model.fiveHourRemaining = summary.fiveHour?.isCurrent == true ? summary.fiveHour?.observation.remaining : nil
             model.fiveHourResetsAt = summary.fiveHour?.isCurrent == true ? summary.fiveHour?.observation.resetsAt : nil
@@ -581,7 +625,7 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
             let lastAct = activities.last
             let module = lastAct?.module ?? Self.activityKindLabel(lastAct?.kind, workspace: nil, fallback: source.displayName)
             let detail = lastAct?.detail ?? Self.activityKindLabel(lastAct?.kind, workspace: nil, fallback: DashboardTaskLabels.phase(phase))
-            let elevationDetected = isActive && Self.detectPrivilegeElevation(module: module, detail: detail)
+            let elevationDetected = !source.isThirdParty && isActive && Self.detectPrivilegeElevation(module: module, detail: detail)
             let needsApproval = phase == .waitingForApproval || phase == .waitingForInput || elevationDetected
             let permissionSummary: String? = needsApproval
                 ? Self.buildPermissionSummary(
@@ -608,7 +652,7 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
                 permissionSummary: permissionSummary
             )
             let seg = isActive
-                ? Self.makeSegment(
+                ? self.makeSegment(
                     source: source,
                     phase: phase,
                     latestKind: lastAct?.kind,
@@ -701,6 +745,20 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
                 )
             }
         }
+        for report in latestThirdPartyReports {
+            for session in report.activeSessions(at: now) {
+                appendCandidate(
+                    id: session.scopedID,
+                    source: session.source,
+                    title: session.title,
+                    meta: report.displayName,
+                    phase: session.phase(at: now),
+                    startedAt: session.startedAt,
+                    lastActivityAt: session.lastActivityAt,
+                    activities: session.activities
+                )
+            }
+        }
 
         collected.sort { lhs, rhs in
             if lhs.rank != rhs.rank { return lhs.rank > rhs.rank }
@@ -719,7 +777,7 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         // Notify macOS immediately when any monitored agent requests approval, admin elevation, or confirmation
         // (display sleep safe, skipped when host app is already frontmost, clicking jumps straight to host app).
         if !isPreviewing {
-            for candidate in topSessions where candidate.needsApprovalOrElevation {
+            for candidate in topSessions where candidate.needsApprovalOrElevation && !candidate.source.isThirdParty {
                 NotificationService.current?.notifyAgentAttentionIfNeeded(
                     source: candidate.source,
                     sessionID: candidate.id,
@@ -787,14 +845,8 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         return "等待你确认或回复：\(detail)"
     }
 
-    private static func shortSourceTag(_ source: DevTaskSource) -> String {
-        switch source {
-        case .antigravity: return "AGY"
-        case .codex: return "Codex"
-        case .claudeCode: return "Claude"
-        case .geminiCLI: return "Gemini"
-        case .cursor: return "Cursor"
-        }
+    private func shortSourceTag(_ source: DevTaskSource) -> String {
+        shortTagResolver(source)
     }
 
     private static func compactActionLabel(phase: CodexTaskPhase, latestKind: CodexActivity.Kind?, isElevation: Bool) -> String {
@@ -836,7 +888,7 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         return step
     }
 
-    private static func makeSegment(
+    private func makeSegment(
         source: DevTaskSource,
         phase: CodexTaskPhase,
         latestKind: CodexActivity.Kind?,
@@ -856,14 +908,14 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
             }
         }
         let agent = shortSourceTag(source)
-        let action = compactActionLabel(phase: phase, latestKind: latestKind, isElevation: isElevation)
+        let action = Self.compactActionLabel(phase: phase, latestKind: latestKind, isElevation: isElevation)
         return PillSegment(symbolName: symbol, label: "\(agent)·\(action)")
     }
 
     // MARK: - Crisp Retina Capsule Rendering (Zero Layout Loop / ~0% CPU)
 
     private func renderPill(force: Bool = false) {
-        guard let item = statusItem, let button = item.button else { return }
+        guard let item = statusItem, item.isVisible, let button = item.button else { return }
         let rawSegments: [PillSegment]
         if (model.phase == .running || model.phase == .waitingForApproval || model.phase == .waitingForInput),
            !model.activePillSegments.isEmpty {
@@ -943,8 +995,8 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
             return MeasuredSegment(symbol: sym, symbolSize: symSize, label: attr, labelSize: attr.size())
         }
 
-        let leftPad: CGFloat = 8.5
-        let rightPad: CGFloat = 9.0
+        let leftPad: CGFloat = 4.5
+        let rightPad: CGFloat = 5.0
         let iconGap: CGFloat = 4.5
         let dividerPadding: CGFloat = 6.5
         let dividerWidth: CGFloat = 1.0
@@ -992,19 +1044,8 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
             ctx.imageInterpolation = .high
 
             let rect = NSRect(x: 0, y: 0, width: width, height: height)
-            let pillRect = rect.insetBy(dx: 0.75, dy: 0.75)
-            let radius = pillRect.height / 2
-            let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: radius, yRadius: radius)
-
-            // Subtle native frosted capsule tint & hairline rim (matches macOS menu bar pills)
-            let fillAlpha: CGFloat = key.highlighted ? 0.24 : (key.phase == .standby ? 0.11 : 0.16)
-            NSColor.black.withAlphaComponent(fillAlpha).setFill()
-            pillPath.fill()
-
-            let borderAlpha: CGFloat = key.highlighted ? 0.58 : (key.phase == .standby ? 0.30 : 0.44)
-            NSColor.black.withAlphaComponent(borderAlpha).setStroke()
-            pillPath.lineWidth = 0.85
-            pillPath.stroke()
+            // Let macOS's native NSStatusBarButton render the menu bar capsule highlight
+            // so we never stack a second inner border/pill ("double capsule") over the system chrome.
 
             var cursorX = leftPad
             for (idx, seg) in measured.enumerated() {

@@ -10,6 +10,10 @@ final class CodexMonitorStore {
     private(set) var snapshot: CodexMonitorSnapshot? { didSet { publishQuotaContext() } }
     private(set) var directory: URL? { didSet { publishQuotaContext() } }
     private(set) var accountUsage = SharedUsageSummary() { didSet { onStatusChange?() } }
+
+    func workspaceQuota(syncedUsage: SharedUsageSummary, now: Date) -> CodexWorkspaceQuota {
+        CodexWorkspaceQuota(report: snapshot?.quota, accountUsage: accountUsage, syncedUsage: syncedUsage, now: now)
+    }
     var issue: String? { connectionIssue ?? refreshIssue }
     var isExplicitlyDisconnected: Bool { defaults.bool(forKey: automaticDisabledKey) }
     var hasHealthyLog: Bool { directory != nil && issue == nil && !isConnecting }
@@ -281,12 +285,18 @@ final class CodexMonitorStore {
         do {
             let next = try await reader.refresh()
             guard ticket == generation else { return }
-            snapshot = next; refreshIssue = nil; isRefreshing = false
+            snapshot = next
+            if refreshIssue != nil { refreshIssue = nil }
+            isRefreshing = false
             await updateWatchTargets()
         } catch {
             guard ticket == generation else { return }
-            snapshot = nil; isRefreshing = false
-            if !(error is CancellationError) { refreshIssue = "读取暂停，请检查目录授权或重新连接。\n\(error.localizedDescription)" }
+            if snapshot != nil { snapshot = nil }
+            isRefreshing = false
+            if !(error is CancellationError) {
+                let issue = "读取暂停，请检查目录授权或重新连接。\n\(error.localizedDescription)"
+                if refreshIssue != issue { refreshIssue = issue }
+            }
         }
         if pendingEventRefresh, ticket == generation {
             pendingEventRefresh = false

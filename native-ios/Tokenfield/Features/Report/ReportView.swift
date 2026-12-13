@@ -53,9 +53,9 @@ struct ReportView: View {
             ExperiencePage(maximumWidth: 1120) { width in
                 reportBody(width: width)
             }
+            .localizedNavigationTitle("月报").nativeInlineTitle()
             #endif
         }
-        .localizedNavigationTitle("月报").nativeInlineTitle()
         .sheet(item: $sheet) { destination in
             switch destination {
             case .editor(let statement, let existing):

@@ -13,7 +13,7 @@ enum UnifiedTaskItem: Identifiable, Equatable {
         case .antigravity(let s): return "agy-\(s.id)"
         case .codex(let s): return "codex-\(s.id)"
         case .claudeCode(let s): return "claude-\(s.id)"
-        case .external(let s): return "\(s.source.rawValue)-\(s.id)"
+        case .external(let s): return s.scopedID
         }
     }
 
@@ -53,6 +53,46 @@ enum UnifiedTaskItem: Identifiable, Equatable {
         }
     }
 
+    var activitiesCount: Int {
+        switch self {
+        case .antigravity(let s): return s.activities.count
+        case .codex(let s): return s.activities.count
+        case .claudeCode(let s): return s.activities.count
+        case .external(let s): return s.activities.count
+        }
+    }
+
+    var startedAt: Date? {
+        switch self {
+        case .antigravity(let s): return s.startedAt
+        case .codex(let s): return s.startedAt
+        case .claudeCode(let s): return s.startedAt
+        case .external(let s): return s.startedAt
+        }
+    }
+
+    var workspaceName: String? {
+        let raw: String?
+        switch self {
+        case .antigravity(let s): raw = s.workspaceName
+        case .codex(let s): raw = s.project
+        case .claudeCode(let s): raw = s.workspaceName
+        case .external(let s): raw = s.workspaceName
+        }
+        return Self.cleanDisplayName(raw)
+    }
+
+    static func cleanDisplayName(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") {
+            let base = URL(fileURLWithPath: trimmed).lastPathComponent
+            return base.isEmpty ? nil : base
+        }
+        return trimmed
+    }
+
     func phase(at now: Date) -> CodexTaskPhase {
         switch self {
         case .antigravity(let s): return s.phase(at: now)
@@ -75,7 +115,7 @@ enum UnifiedTaskItem: Identifiable, Equatable {
 }
 
 enum DashboardTaskLabels {
-    static func phase(_ phase: CodexTaskPhase) -> String {
+    static func phase(_ phase: CodexTaskPhase, source: DevTaskSource? = nil) -> String {
         switch phase {
         case .running: return "正在活动"
         case .waitingForApproval: return "等待审批"
@@ -83,7 +123,7 @@ enum DashboardTaskLabels {
         case .completed: return "本轮已完成"
         case .stopped: return "本轮已停止"
         case .quiet: return "暂无新活动"
-        case .unknown: return "等待状态上报"
+        case .unknown: return source?.isThirdParty == true ? "本机活动记录" : "等待状态上报"
         }
     }
 
@@ -159,7 +199,7 @@ struct CodexSessionListView: View {
                                         active: isRunning,
                                         dotSize: 5.5
                                     )
-                                    Text(LocalizedStringKey(DashboardTaskLabels.phase(phase)))
+                                    Text(LocalizedStringKey(DashboardTaskLabels.phase(phase, source: item.source)))
                                         .font(.caption)
                                         .foregroundStyle(isRunning ? BrandPalette.accent : (isWaiting ? Color.orange : Color.secondary))
                                 }
@@ -211,7 +251,7 @@ struct CodexSessionDetailCard: View {
                 ContinuumCard(padding: 18, cornerRadius: 20) {
                     headerRow(source: .codex, phase: phase, startedAt: session.startedAt, model: session.model)
                     Text(session.title).font(.headline).lineLimit(2)
-                    statusRow(phase: phase, trailing: session.project)
+                    statusRow(phase: phase, trailing: UnifiedTaskItem.cleanDisplayName(session.project))
                     if !session.activities.isEmpty {
                         Divider()
                         activityTimeline(Array(session.activities.suffix(6).reversed()))
@@ -266,13 +306,15 @@ struct CodexSessionDetailCard: View {
             if let model {
                 Text(model).font(.caption2.monospaced()).foregroundStyle(.secondary)
             }
-            Button {
-                HostAppActivator.activate(source: source)
-            } label: {
-                Label("切到窗口", systemImage: "arrow.up.forward")
-                    .font(.caption.weight(.semibold))
+            if !source.isThirdParty {
+                Button {
+                    HostAppActivator.activate(source: source)
+                } label: {
+                    Label("切到窗口", systemImage: "arrow.up.forward")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(ContinuumGlassButtonStyle())
             }
-            .buttonStyle(ContinuumGlassButtonStyle())
         }
     }
 
@@ -283,7 +325,7 @@ struct CodexSessionDetailCard: View {
                 active: phase == .running,
                 dotSize: 6.5
             )
-            Text(LocalizedStringKey(DashboardTaskLabels.phase(phase)))
+            Text(LocalizedStringKey(DashboardTaskLabels.phase(phase, source: item.source)))
                 .font(.subheadline.weight(.semibold))
                 .accessibilityIdentifier("codex.task-status")
             Spacer()
@@ -368,14 +410,15 @@ struct LiveElapsedBadge: View {
     let startedAt: Date
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            Text(AppLocalization.localize(AgentSessionSummary.formatElapsedDuration(from: startedAt, to: context.date, prefix: "已运行")))
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.primary.opacity(0.06), in: Capsule())
+        HStack(spacing: 4) {
+            Text("已运行")
+            Text(startedAt, style: .timer)
         }
+        .font(.caption.weight(.semibold).monospacedDigit())
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Color.primary.opacity(0.06), in: Capsule())
     }
 }
 #endif

@@ -281,7 +281,7 @@ final class GitHubCardTests: XCTestCase {
         hostile.repository = "alice/alice"
         XCTAssertEqual(hostile.sanitizedRepository, "alice/alice")
 
-        let md = GitHubCardReadmeSnippet.markdown(repository: cfg.repository)
+        let md = GitHubCardReadmeSnippet.markdown(repository: hostile.repository)
         XCTAssertTrue(md.contains("<p align=\"center\">"))
         XCTAssertTrue(md.contains("<picture>"))
         XCTAssertTrue(md.contains("width=\"49%\""))
@@ -421,7 +421,7 @@ final class GitHubCardTests: XCTestCase {
         XCTAssertTrue(dailyLight.contains("#6E56CF")) // Violet light accent
         XCTAssertFalse(dailyLight.lowercased().contains("<script"))
 
-        // Backwards-compatible decoding of minimal JSON config (missing optional fields)
+        // Backwards-compatible decoding of v3.3 JSON config (missing v3.4 fields)
         let legacyJSON = #"{"enabled":true,"repository":"alice/alice","deviceName":"MacBook","autoPublishDaily":true}"#
         let decoded = try JSONDecoder().decode(GitHubCardConfig.self, from: Data(legacyJSON.utf8))
         XCTAssertTrue(decoded.enabled)
@@ -453,7 +453,10 @@ final class GitHubCardTests: XCTestCase {
         XCTAssertTrue(statsEN.contains("Tokenfield · AI Token Usage"))
         XCTAssertTrue(statsEN.contains("Total Tokens"))
         XCTAssertTrue(statsEN.contains("Est. API Value"))
-        XCTAssertTrue(statsEN.contains("Zero prompts uploaded"))
+        XCTAssertTrue(statsEN.contains("Est. via public API rates"))
+        var tokenOnlyEN = enOptions
+        tokenOnlyEN.showAPIValue = false
+        XCTAssertTrue(GitHubCardSVGRenderer.renderStatsCard(summary: summary, theme: .light, options: tokenOnlyEN).contains("Zero prompts"))
         XCTAssertTrue(dailyEN.contains("Last 14 Days Token Usage"))
         XCTAssertTrue(dailyEN.contains("Peak Day"))
         XCTAssertTrue(dailyEN.contains("Active Days"))
@@ -463,6 +466,7 @@ final class GitHubCardTests: XCTestCase {
         let cal = shanghaiCalendar
         let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 18, minute: 0))!
 
+        // Existing device ledger only had historical Codex on 2026-12-01 (antigravity was 0 before the fix).
         let existingLedger = [
             GitHubCardDailyRecord(
                 date: "2026-12-01",
@@ -472,6 +476,7 @@ final class GitHubCardTests: XCTestCase {
             )
         ]
 
+        // New Antigravity native scan recovers both 2026-12-01 and 2026-12-07 including cache_read_tokens.
         let agySnapshot = AntigravityMonitorSnapshot(
             sessions: [],
             scannedAt: now,
@@ -519,11 +524,13 @@ final class GitHubCardTests: XCTestCase {
 
         let merged = GitHubCardLedger.parseJSONL(bundle.deviceJSONL)
         XCTAssertEqual(merged.count, 2)
+        // 2026-12-01 MUST preserve Codex 76M AND add Antigravity 52.5M!
         XCTAssertEqual(merged[0].date, "2026-12-01")
         XCTAssertEqual(merged[0].codex, 76_000_000)
         XCTAssertEqual(merged[0].antigravity, 52_500_000)
         XCTAssertEqual(merged[0].total, 128_500_000)
         XCTAssertGreaterThan(merged[0].estimatedCostUSD ?? 0, 14.5)
+        // 2026-12-07 has full 10.22M Antigravity tokens (including cache reads) and non-nil API cost.
         XCTAssertEqual(merged[1].date, "2026-12-07")
         XCTAssertEqual(merged[1].antigravity, 10_220_000)
         XCTAssertGreaterThan(merged[1].estimatedCostUSD ?? 0, 0)
@@ -625,5 +632,74 @@ final class GitHubCardTests: XCTestCase {
         let decoded = try JSONDecoder().decode(GitHubCardConfig.self, from: Data(legacyJSON.utf8))
         XCTAssertEqual(decoded.clampedAutoPublishIntervalMinutes, 1440)
         XCTAssertEqual(decoded.autoPublishIntervalSeconds, 86_400)
+        XCTAssertEqual(decoded.hiddenThirdPartySourceIDs, [])
+    }
+
+    func testThirdPartyAgentIntegratesIntoGitHubCardLedgerAndSVG() throws {
+        let cal = shanghaiCalendar
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 11, minute: 0))!
+        let reportJSON = """
+        {
+          "schemaVersion": 1,
+          "agentId": "deepseek-harness",
+          "displayName": "DeepSeek Harness",
+          "updatedAt": "2026-12-13T02:55:00Z",
+          "sessions": [
+            {
+              "id": "ds-1",
+              "phase": "running",
+              "startedAt": "2026-12-13T02:50:00Z",
+              "updatedAt": "2026-12-13T02:55:00Z",
+              "activity": "fileChange"
+            }
+          ],
+          "quotaWindows": [],
+          "dailyUsage": [
+            { "date": "2026-12-12", "totalTokens": 320000, "requests": 12 },
+            { "date": "2026-12-13", "totalTokens": 180000, "requests": 6 }
+          ]
+        }
+        """
+        let report = try AgentBridgeReport.decode(Data(reportJSON.utf8), expectedID: "deepseek-harness", now: now)
+        let input = GitHubCardAggregationInput(thirdPartyReports: [report])
+        let agent = GitHubCardThirdPartyAgent(id: report.id, displayName: report.displayName)
+        let options = GitHubCardRenderOptions(
+            visibleSources: GitHubCardSource.allCases,
+            availableThirdPartyAgents: [agent]
+        )
+
+        let bundle = GitHubCardAggregator.buildBundle(
+            existingDeviceRecords: [],
+            input: input,
+            options: options,
+            now: now,
+            calendar: cal
+        )
+
+        XCTAssertEqual(bundle.summary.cumulativeTokens, 500_000)
+        XCTAssertEqual(bundle.summary.todayTokens, 180_000)
+        XCTAssertEqual(bundle.summary.customSourceTotals.count, 1)
+        XCTAssertEqual(bundle.summary.customSourceTotals[0].displayName, "DeepSeek Harness")
+        XCTAssertEqual(bundle.summary.customSourceTotals[0].tokens, 500_000)
+        XCTAssertTrue(bundle.statsLightSVG.contains("DeepSeek Harness"))
+        XCTAssertTrue(bundle.statsLightSVG.contains("500,000"))
+        XCTAssertTrue(bundle.statsLightSVG.contains("height=\"336\""))
+        XCTAssertTrue(bundle.dailyLightSVG.contains("320,000"))
+
+        // JSONL round-trip preserves third_party counts cleanly
+        let parsed = GitHubCardLedger.parseJSONL(bundle.deviceJSONL)
+        XCTAssertEqual(parsed.count, 2)
+        XCTAssertEqual(parsed[0].tokens(forThirdParty: "deepseek-harness"), 320_000)
+        XCTAssertEqual(parsed[1].tokens(forThirdParty: "deepseek-harness"), 180_000)
+
+        // Hiding the third-party agent removes it from rendered summary without erasing JSONL
+        let hiddenOptions = GitHubCardRenderOptions(
+            visibleSources: GitHubCardSource.allCases,
+            availableThirdPartyAgents: [agent],
+            hiddenThirdPartySourceIDs: ["deepseek-harness"]
+        )
+        let hiddenSummary = GitHubCardAggregator.summarize(records: parsed, options: hiddenOptions, now: now, calendar: cal)
+        XCTAssertEqual(hiddenSummary.cumulativeTokens, 0)
+        XCTAssertTrue(hiddenSummary.customSourceTotals.isEmpty)
     }
 }

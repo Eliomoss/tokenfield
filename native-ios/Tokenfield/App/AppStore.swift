@@ -270,10 +270,9 @@ final class AppStore {
     }
     func commitPreparedRestore(_ prepared: PreparedAppRestore) throws {
         guard revision == prepared.expectedRevision else { throw BackupRestoreIssue.dataChanged }
-        try repository.commitPrepared(prepared.transaction)
-        document = prepared.transaction.document; backup = prepared.transaction.backup
-        restorationReceipt = prepared.transaction.restoration
-        revision += 1; readFailed = false; errorMessage = nil
+        try commitPrepared(prepared.transaction)
+        readFailed = false
+        errorMessage = nil
     }
     var dataFileURL: URL { fileURL }
 
@@ -298,6 +297,31 @@ final class AppStore {
         if next != document { try commit(next) }
     }
 
+    /// Stage the file on a utility thread. An intervening edit requires a fresh
+    /// merge, and a disconnected folder must never commit its prepared state.
+    func mergeFolderOperations(_ operations: [SyncOperation], isConnected: () -> Bool) async throws -> Bool {
+        let journalID = document.journalID
+        while isConnected(), cloudAccountID == nil, document.journalID == journalID {
+            try Task.checkCancellation()
+            guard !readFailed else { throw StoreIssue.unreadable }
+            let expectedRevision = revision
+            let current = document
+            let repository = repository
+            let prepared = try await Task.detached(priority: .utility) { () -> PreparedSyncWrite? in
+                var next = current
+                try next.merge(operations)
+                guard next != current else { return nil }
+                return try repository.prepare(next)
+            }.value
+            try Task.checkCancellation()
+            guard isConnected() else { return false }
+            guard revision == expectedRevision else { continue }
+            if let prepared { try commitPrepared(prepared) }
+            return true
+        }
+        return false
+    }
+
     /// The previous account gets a recoverable local backup before switching.
     func switchCloudAccount(to accountID: String) throws -> URL {
         guard !readFailed else { throw StoreIssue.unreadable }
@@ -312,11 +336,14 @@ final class AppStore {
     }
 
     private func commit(_ next: SyncDocument) throws {
-        let value = try next.materialized()
-        try repository.save(next)
-        document = next
-        backup = value
-        restorationReceipt = nil
+        try commitPrepared(repository.prepare(next))
+    }
+
+    private func commitPrepared(_ prepared: PreparedSyncWrite) throws {
+        try repository.commitPrepared(prepared)
+        document = prepared.document
+        backup = prepared.backup
+        restorationReceipt = prepared.restoration
         revision += 1
     }
 

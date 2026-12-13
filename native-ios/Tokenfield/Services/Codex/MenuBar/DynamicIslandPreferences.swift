@@ -44,10 +44,19 @@ final class DynamicIslandPreferences {
 
     private let defaults: UserDefaults
     private let modeKey = "dynamic-island.capsule-mode.v4"
+    private static let autoHideKey = "dynamic-island.auto-hide-when-idle.v1"
+    static let idleHideDelaySeconds = 30
 
     var mode: Mode {
         didSet {
             defaults.set(mode.rawValue, forKey: modeKey)
+            onChange?()
+        }
+    }
+
+    var autoHideWhenIdle: Bool {
+        didSet {
+            defaults.set(autoHideWhenIdle, forKey: Self.autoHideKey)
             onChange?()
         }
     }
@@ -63,10 +72,18 @@ final class DynamicIslandPreferences {
         onPreview?()
     }
 
+    var isEnabled: Bool {
+        get { mode != .disabled }
+        set { mode = newValue ? .menuBarCapsule : .disabled }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.autoHideWhenIdle = defaults.object(forKey: Self.autoHideKey) == nil
+            || defaults.bool(forKey: Self.autoHideKey)
         if let raw = defaults.string(forKey: modeKey), let saved = Mode(rawValue: raw) {
-            self.mode = saved
+            // Migrate retired modes (menuBarOnTask / systemLiveActivity) to the reliable menuBarCapsule.
+            self.mode = (saved == .disabled) ? .disabled : .menuBarCapsule
         } else {
             self.mode = .menuBarCapsule
         }

@@ -31,6 +31,8 @@ final class MacLaunchAndDockManager {
     private(set) var launchBackend: LaunchBackend = .disabled
     private(set) var isUpdatingLaunch = false
     var launchIssue: String?
+    @ObservationIgnored private var windowObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var isMonitoringWindows = false
 
     var isLaunchAtLoginEnabled: Bool {
         launchBackend != .disabled
@@ -65,13 +67,62 @@ final class MacLaunchAndDockManager {
         refreshLaunchStatus()
     }
 
+    /// Dynamically promotes the app to `.regular` while any main window is visible so:
+    /// 1) Screenshots (`⇧⌘4` / `⇧⌘3` / `⇧⌘5`) never demote or drop the active window behind other apps;
+    /// 2) Full native macOS menus next to the Apple logo (`额度终端` / `文件` / `编辑` / `视图` / `前往` / `窗口` / `帮助`) appear automatically;
+    /// 3) Closing the main window cleanly returns to `.accessory` (Dock-free menu bar capsule) when `hideDockIcon` is enabled.
+    func startDynamicDockPolicyMonitoring() {
+        guard !isMonitoringWindows else { return }
+        isMonitoringWindows = true
+        let nc = NotificationCenter.default
+        let showHandler: @Sendable (Notification) -> Void = { [weak self] note in
+            let win = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                guard let win, Self.isStandardMainWindow(win) else { return }
+                self?.ensureRegularPolicyForVisibleWindow()
+            }
+        }
+        let closeHandler: @Sendable (Notification) -> Void = { [weak self] note in
+            let win = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                guard let win, Self.isStandardMainWindow(win) else { return }
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(80))
+                    self?.applyDockPolicy()
+                }
+            }
+        }
+        windowObservers = [
+            nc.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main, using: showHandler),
+            nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main, using: showHandler),
+            nc.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main, using: closeHandler)
+        ]
+        applyDockPolicy()
+    }
+
+    func ensureRegularPolicyForVisibleWindow() {
+        guard let app = NSApp else { return }
+        if app.activationPolicy() != .regular {
+            app.setActivationPolicy(.regular)
+        }
+    }
+
+    private static func isStandardMainWindow(_ window: NSWindow) -> Bool {
+        window.canBecomeMain && !window.isSheet && !(window is NSPanel)
+    }
+
+    private var hasVisibleMainWindow: Bool {
+        guard let app = NSApp else { return false }
+        return app.windows.contains { $0.isVisible && Self.isStandardMainWindow($0) }
+    }
+
     func applyDockPolicy() {
         guard let app = NSApp else { return }
-        let target: NSApplication.ActivationPolicy = hideDockIcon ? .accessory : .regular
+        let target: NSApplication.ActivationPolicy = (hideDockIcon && !hasVisibleMainWindow) ? .accessory : .regular
         if app.activationPolicy() != target {
             app.setActivationPolicy(target)
         }
-        if target == .regular {
+        if target == .regular && hasVisibleMainWindow {
             app.activate(ignoringOtherApps: true)
         }
     }

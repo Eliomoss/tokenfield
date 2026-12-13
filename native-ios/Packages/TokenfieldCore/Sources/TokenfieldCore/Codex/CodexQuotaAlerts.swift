@@ -30,8 +30,8 @@ public enum CodexQuotaAlertPolicy {
         for window in [quota.primary, quota.secondary].compactMap({ $0 }) {
             guard window.usedPercent.isFinite, (0...100).contains(window.usedPercent),
                   window.durationMinutes > 0, window.durationMinutes <= 525_600,
-                  window.resetsAt.timeIntervalSince1970.isFinite, now < window.resetsAt else { continue }
-            let cycle = "\(window.durationMinutes)|\(window.resetsAt.timeIntervalSince1970)"
+                  let reset = window.resetsAt, reset.timeIntervalSince1970.isFinite, now < reset else { continue }
+            let cycle = "\(window.durationMinutes)|\(reset.timeIntervalSince1970)"
             if unique[cycle] == nil || window.usedPercent > unique[cycle]!.usedPercent { unique[cycle] = window }
         }
         var windows: [CodexQuotaAlertWindow] = []
@@ -40,14 +40,14 @@ public enum CodexQuotaAlertPolicy {
             let prefix = scopeID + "|" + cycle + "|"
             let criticalKey = prefix + "10", earlyKey = prefix + "20"
             let acknowledgedCritical = (acknowledged[criticalKey] ?? .distantPast) > now
-            guard !acknowledgedCritical, let remaining = window.remainingPercent(at: now) else { continue }
+            guard !acknowledgedCritical, let remaining = window.remainingPercent(at: now), let reset = window.resetsAt else { continue }
             let level: CodexQuotaAlertLevel
             if remaining <= 10 { level = .critical }
             else if remaining <= 20, includeEarlyWarning, (acknowledged[earlyKey] ?? .distantPast) <= now { level = .early }
             else { continue }
             windows.append(.init(durationMinutes: window.durationMinutes, remainingPercent: remaining,
-                                 resetsAt: window.resetsAt, level: level))
-            let expiry = window.resetsAt.addingTimeInterval(86_400)
+                                 resetsAt: reset, level: level))
+            let expiry = reset.addingTimeInterval(86_400)
             receipts[earlyKey] = expiry
             if level == .critical { receipts[criticalKey] = expiry }
         }

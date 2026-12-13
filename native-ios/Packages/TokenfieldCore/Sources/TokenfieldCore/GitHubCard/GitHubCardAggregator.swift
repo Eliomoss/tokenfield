@@ -6,6 +6,7 @@ public struct GitHubCardAggregationInput: Sendable {
     public var claudeCodeSnapshot: ClaudeCodeMonitorSnapshot?
     public var geminiCLISnapshot: ExternalAgentMonitorSnapshot?
     public var cursorSnapshot: ExternalAgentMonitorSnapshot?
+    public var thirdPartyReports: [AgentBridgeReport]
     public var accounts: [Account]
     public var usages: [Usage]
     public var catalog: Catalog
@@ -17,6 +18,7 @@ public struct GitHubCardAggregationInput: Sendable {
         claudeCodeSnapshot: ClaudeCodeMonitorSnapshot? = nil,
         geminiCLISnapshot: ExternalAgentMonitorSnapshot? = nil,
         cursorSnapshot: ExternalAgentMonitorSnapshot? = nil,
+        thirdPartyReports: [AgentBridgeReport] = [],
         accounts: [Account] = [],
         usages: [Usage] = [],
         catalog: Catalog = .bundled,
@@ -27,6 +29,7 @@ public struct GitHubCardAggregationInput: Sendable {
         self.claudeCodeSnapshot = claudeCodeSnapshot
         self.geminiCLISnapshot = geminiCLISnapshot
         self.cursorSnapshot = cursorSnapshot
+        self.thirdPartyReports = thirdPartyReports
         self.accounts = accounts
         self.usages = usages
         self.catalog = catalog
@@ -53,6 +56,15 @@ public enum GitHubCardLedger {
             let gemini = readInt64(sourcesObj?["gemini_cli"] ?? obj["gemini_cli"])
             let cursor = readInt64(sourcesObj?["cursor"] ?? obj["cursor"])
             let agy = readInt64(sourcesObj?["antigravity"] ?? obj["antigravity"])
+            var thirdParty: [String: Int64] = [:]
+            if let thirdPartyObj = obj["third_party"] as? [String: Any] {
+                for (key, rawVal) in thirdPartyObj {
+                    let count = readInt64(rawVal)
+                    if count > 0 {
+                        thirdParty[key] = count
+                    }
+                }
+            }
             let cost = readDouble(obj["estimated_cost_usd"])
             byDate[date] = GitHubCardDailyRecord(
                 date: date,
@@ -61,6 +73,7 @@ public enum GitHubCardLedger {
                 geminiCLI: gemini,
                 cursor: cursor,
                 antigravity: agy,
+                thirdParty: thirdParty,
                 estimatedCostUSD: cost
             )
         }
@@ -95,6 +108,10 @@ public enum GitHubCardLedger {
                 let mergedGemini = max(prev.geminiCLI, rec.geminiCLI)
                 let mergedCursor = max(prev.cursor, rec.cursor)
                 let mergedAgy = max(prev.antigravity, rec.antigravity)
+                var mergedThirdParty = prev.thirdParty
+                for (id, value) in rec.thirdParty where value > 0 {
+                    mergedThirdParty[id] = max(mergedThirdParty[id] ?? 0, value)
+                }
 
                 // Reconcile estimated USD cost: when both records carry disjoint newly-added sources, sum;
                 // otherwise take the higher refreshed estimate so repeated publishes remain idempotent.
@@ -127,6 +144,7 @@ public enum GitHubCardLedger {
                     geminiCLI: mergedGemini,
                     cursor: mergedCursor,
                     antigravity: mergedAgy,
+                    thirdParty: mergedThirdParty,
                     estimatedCostUSD: mergedCost
                 )
             } else {
@@ -147,6 +165,9 @@ public enum GitHubCardLedger {
                 acc.addTokens(rec.geminiCLI, for: .geminiCLI)
                 acc.addTokens(rec.cursor, for: .cursor)
                 acc.addTokens(rec.antigravity, for: .antigravity)
+                for (id, tokens) in rec.thirdParty where tokens > 0 {
+                    acc.addTokens(tokens, forThirdParty: id)
+                }
                 if let cost = rec.estimatedCostUSD {
                     acc.addEstimatedCostUSD(cost)
                 }
@@ -163,9 +184,21 @@ public enum GitHubCardLedger {
             "\"codex\":\(r.codex)",
             "\"gemini_cli\":\(r.geminiCLI)",
             "\"cursor\":\(r.cursor)",
-            "\"antigravity\":\(r.antigravity)",
-            "\"total\":\(r.total)"
+            "\"antigravity\":\(r.antigravity)"
         ]
+        if !r.thirdParty.isEmpty {
+            let thirdPartyEntries = r.thirdParty.keys.sorted().compactMap { key -> String? in
+                guard let val = r.thirdParty[key], val > 0 else { return nil }
+                let escapedKey = key
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                return "\"\(escapedKey)\":\(val)"
+            }
+            if !thirdPartyEntries.isEmpty {
+                parts.append("\"third_party\":{\(thirdPartyEntries.joined(separator: ","))}")
+            }
+        }
+        parts.append("\"total\":\(r.total)")
         if let cost = r.estimatedCostUSD, cost.isFinite, cost > 0 {
             let formatted = String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), cost)
             parts.append("\"estimated_cost_usd\":\(trimTrailingZeros(formatted))")
@@ -428,6 +461,22 @@ public enum GitHubCardAggregator {
             byDate[key.day] = rec
         }
 
+        // 6. Third-party Agent Bridge daily token usage (DeepSeek Harness, Qwen Code, etc.)
+        for report in input.thirdPartyReports {
+            for item in report.dailyUsage {
+                guard let tokens = item.totalTokens, tokens > 0,
+                      item.date.count == 10, DateCodec.date(item.date) != nil else {
+                    continue
+                }
+                var rec = byDate[item.date] ?? GitHubCardDailyRecord(date: item.date)
+                let existing = rec.tokens(forThirdParty: report.id)
+                if tokens > existing {
+                    rec.setTokens(tokens, forThirdParty: report.id)
+                }
+                byDate[item.date] = rec
+            }
+        }
+
         return byDate.values.sorted { $0.date < $1.date }
     }
 
@@ -442,18 +491,28 @@ public enum GitHubCardAggregator {
         let todayStart = cal.startOfDay(for: now)
         let todayStr = DateCodec.day(todayStart, calendar: cal)
         let selectedSources = options.effectiveVisibleSources
+        let hiddenThirdParty = Set(options.hiddenThirdPartySourceIDs)
+        var thirdPartyOrder: [GitHubCardThirdPartyAgent] = options.effectiveThirdPartyAgents
+        var knownThirdPartyIDs = Set(thirdPartyOrder.map(\.id))
+        let historicalThirdPartyIDs = Set(records.flatMap { $0.thirdParty.keys }).sorted()
+        for id in historicalThirdPartyIDs where !hiddenThirdParty.contains(id) && !knownThirdPartyIDs.contains(id) {
+            knownThirdPartyIDs.insert(id)
+            thirdPartyOrder.append(GitHubCardThirdPartyAgent(id: id))
+        }
+        let activeThirdPartyIDs = thirdPartyOrder.map(\.id)
         let windowDays = options.clampedWindowDays
 
         var recordByDate: [String: GitHubCardDailyRecord] = [:]
         var cumulative: Int64 = 0
         var sourceSums: [GitHubCardSource: Int64] = [:]
+        var thirdPartySums: [String: Int64] = [:]
         var totalCostUSD: Double = 0
         var hasAnyCost = false
         var activeDatesSet: Set<String> = []
 
         for rec in records {
             recordByDate[rec.date] = rec
-            let selectedDayTotal = rec.total(for: selectedSources)
+            let selectedDayTotal = rec.total(for: selectedSources, thirdPartyIDs: activeThirdPartyIDs)
             cumulative += selectedDayTotal
             if selectedDayTotal > 0 {
                 activeDatesSet.insert(rec.date)
@@ -461,8 +520,11 @@ public enum GitHubCardAggregator {
             for source in selectedSources {
                 sourceSums[source, default: 0] += rec.tokens(for: source)
             }
+            for id in activeThirdPartyIDs {
+                thirdPartySums[id, default: 0] += rec.tokens(forThirdParty: id)
+            }
             if let cost = rec.estimatedCostUSD, cost.isFinite, cost > 0 {
-                if selectedSources.count == GitHubCardSource.allCases.count || selectedDayTotal == rec.total {
+                if (selectedSources.count == GitHubCardSource.allCases.count && hiddenThirdParty.isEmpty) || selectedDayTotal == rec.total {
                     totalCostUSD += cost
                     hasAnyCost = true
                 } else if rec.total > 0 && selectedDayTotal > 0 {
@@ -473,16 +535,34 @@ public enum GitHubCardAggregator {
             }
         }
 
-        let todayTokens = recordByDate[todayStr]?.total(for: selectedSources) ?? 0
+        let todayTokens = recordByDate[todayStr]?.total(for: selectedSources, thirdPartyIDs: activeThirdPartyIDs) ?? 0
         let allSelectedSourceTotals = selectedSources.map {
             GitHubCardSourceTotal(source: $0, tokens: sourceSums[$0] ?? 0)
         }
+        let allCustomSourceTotals = thirdPartyOrder.map { agent in
+            GitHubCardCustomSourceTotal(
+                id: agent.id,
+                displayName: agent.displayName,
+                tokens: thirdPartySums[agent.id] ?? 0,
+                accentHexLight: agent.accentHexLight,
+                accentHexDark: agent.accentHexDark
+            )
+        }
         let perSource: [GitHubCardSourceTotal]
+        let customPerSource: [GitHubCardCustomSourceTotal]
         if options.hideZeroSources {
-            let nonZero = allSelectedSourceTotals.filter { $0.tokens > 0 }
-            perSource = nonZero.isEmpty ? Array(allSelectedSourceTotals.prefix(1)) : nonZero
+            let nonZeroBuiltIn = allSelectedSourceTotals.filter { $0.tokens > 0 }
+            let nonZeroCustom = allCustomSourceTotals.filter { $0.tokens > 0 }
+            if nonZeroBuiltIn.isEmpty && nonZeroCustom.isEmpty {
+                perSource = Array(allSelectedSourceTotals.prefix(1))
+                customPerSource = perSource.isEmpty ? Array(allCustomSourceTotals.prefix(1)) : []
+            } else {
+                perSource = nonZeroBuiltIn
+                customPerSource = nonZeroCustom
+            }
         } else {
             perSource = allSelectedSourceTotals
+            customPerSource = allCustomSourceTotals
         }
 
         let equivalentAPIValue: Double? = hasAnyCost
@@ -495,7 +575,7 @@ public enum GitHubCardAggregator {
         for offset in stride(from: -(windowDays - 1), through: 0, by: 1) {
             guard let dayDate = cal.date(byAdding: .day, value: offset, to: todayStart) else { continue }
             let dayKey = DateCodec.day(dayDate, calendar: cal)
-            let tokens = recordByDate[dayKey]?.total(for: selectedSources) ?? 0
+            let tokens = recordByDate[dayKey]?.total(for: selectedSources, thirdPartyIDs: activeThirdPartyIDs) ?? 0
             rawPoints.append((dayKey, tokens))
         }
 
@@ -536,6 +616,7 @@ public enum GitHubCardAggregator {
             equivalentAPIValue: equivalentAPIValue,
             displayCurrency: settings.displayCurrency,
             perSourceTotals: perSource,
+            customSourceTotals: customPerSource,
             dailySeries: dailySeries,
             peakDayDate: peakDate,
             peakDayTokens: peakTokens,

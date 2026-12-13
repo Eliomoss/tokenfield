@@ -1,11 +1,50 @@
 #if os(macOS)
+import Observation
 import SwiftUI
 import TokenfieldCore
 
-/// High-performance GPU Canvas 12-week consumption heatmap (strict 1:1 square cells) + 24h peak bar strip.
-/// - Caches `QuotaHeatmapEngine.build(...)` off main thread keyed by data fingerprint (0 main-thread stall)
-/// - Renders all 84 square cells (1:1 like GitHub/Codex) and 24 hourly bars in two single-pass GPU `Canvas` draws
-/// - Uses O(1) continuous hover hit-testing for crisp, zero-lag readouts
+/// Shared by the overview and budget pages so returning to either page reuses the same summary.
+@MainActor @Observable
+final class ActivityHeatmapCache {
+    struct Input: Equatable, Sendable {
+        let calendar: Calendar
+        let day: Date
+        let observations: [CodexQuotaObservation]
+        let usages: [Usage]
+    }
+
+    private var entry: (input: Input, summary: QuotaHeatmapSummary)?
+    @ObservationIgnored private var pendingInput: Input?
+    @ObservationIgnored private var pending: Task<Void, Never>?
+
+    func summary(for input: Input) -> QuotaHeatmapSummary? {
+        entry?.input == input ? entry?.summary : nil
+    }
+
+    func prepare(_ input: Input, now: Date) {
+        guard pendingInput != input else { return }
+        pending?.cancel()
+        pending = nil
+        pendingInput = nil
+        guard entry?.input != input else { return }
+
+        pendingInput = input
+        pending = Task { [weak self] in
+            let summary = await Task.detached(priority: .utility) {
+                QuotaHeatmapEngine.build(
+                    observations: input.observations, usages: input.usages,
+                    weeks: 12, now: now, calendar: input.calendar
+                )
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.entry = (input, summary)
+            self.pendingInput = nil
+            self.pending = nil
+        }
+    }
+}
+
+/// Twelve weeks of activity and the hourly distribution, drawn in two canvases.
 struct ActivityHeatmapCard: View {
     let observations: [CodexQuotaObservation]
     let usages: [Usage]
@@ -15,7 +54,8 @@ struct ActivityHeatmapCard: View {
     var onOpenTrends: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
-    @State private var cachedSummary: QuotaHeatmapSummary?
+    @Environment(\.isPageActive) private var isPageActive
+    @Environment(ActivityHeatmapCache.self) private var cache
     @State private var hoveredCellIndex: Int?
     @State private var hoveredHourIndex: Int?
 
@@ -24,16 +64,8 @@ struct ActivityHeatmapCard: View {
     private static let gridRows: Int = 7
     private static let defaultWeeks: Int = 12
 
-    private var dataSignature: String {
-        let dayKey = DateCodec.day(now)
-        let obsLast = observations.last?.reportedAt.timeIntervalSince1970 ?? 0
-        let usageLast = usages.last?.id ?? 0
-        return "\(dayKey)|\(observations.count)|\(Int(obsLast))|\(usages.count)|\(usageLast)"
-    }
-
-    private var summary: QuotaHeatmapSummary {
-        cachedSummary ?? QuotaHeatmapSummary(
-            generatedAt: now,
+    private static let emptySummary = QuotaHeatmapSummary(
+            generatedAt: .distantPast,
             weeks: Self.defaultWeeks,
             cells: [],
             hourlyDistribution: (0..<24).map { PeakHourBucket(hour: $0, activityScore: 0) },
@@ -42,10 +74,14 @@ struct ActivityHeatmapCard: View {
             totalCapHits: 0,
             peakHourLabel: nil
         )
-    }
 
     var body: some View {
-        let current = summary
+        let calendar = Calendar.current
+        let input = ActivityHeatmapCache.Input(
+            calendar: calendar, day: calendar.startOfDay(for: now),
+            observations: observations, usages: usages
+        )
+        let current = cache.summary(for: input) ?? Self.emptySummary
         let hoveredCell: HeatmapDayCell? = {
             guard let idx = hoveredCellIndex, idx >= 0, idx < current.cells.count else { return nil }
             return current.cells[idx]
@@ -56,7 +92,7 @@ struct ActivityHeatmapCard: View {
         }()
 
         ContinuumCard(padding: 20, cornerRadius: 20, interactive: false) {
-            // Header + Hover Readout + Legend
+            // Header + Hover Readout + Legend (fixed height prevents vertical bounce during fast hover)
             HStack(alignment: .center, spacing: 10) {
                 HStack(spacing: 7) {
                     Image(systemName: "square.grid.3x3.fill")
@@ -65,18 +101,28 @@ struct ActivityHeatmapCard: View {
                     Text(LocalizedStringKey(title))
                         .font(.headline)
                         .foregroundStyle(.primary)
+                        .lineLimit(1)
                         .accessibilityAddTraits(.isHeader)
                 }
+                .fixedSize(horizontal: true, vertical: false)
 
-                if let cell = hoveredCell {
-                    Text("\(cell.id) · 指数 \(Int(cell.score.rounded()))\(cell.capHits > 0 ? " · 触顶 \(cell.capHits) 次" : "")")
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(BrandPalette.accent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(BrandPalette.accent.opacity(0.12), in: Capsule())
+                Group {
+                    if let cell = hoveredCell {
+                        Text("\(cell.id) · 指数 \(Int(cell.score.rounded()))\(cell.capHits > 0 ? " · 触顶 \(cell.capHits) 次" : "")")
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .minimumScaleFactor(0.85)
+                            .foregroundStyle(BrandPalette.accent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(BrandPalette.accent.opacity(0.12), in: Capsule())
+                            .transition(.opacity)
+                    }
                 }
+                .frame(height: 22, alignment: .leading)
+                .clipped()
 
                 Spacer(minLength: 8)
 
@@ -89,6 +135,7 @@ struct ActivityHeatmapCard: View {
                     }
                     Text("高").font(.caption2).foregroundStyle(.secondary)
                 }
+                .fixedSize(horizontal: true, vertical: false)
 
                 if let onOpenTrends {
                     Button(action: onOpenTrends) {
@@ -99,11 +146,14 @@ struct ActivityHeatmapCard: View {
                         }
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(BrandPalette.accent)
+                        .lineLimit(1)
                     }
                     .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.leading, 4)
                 }
             }
+            .frame(height: 24)
 
             // Compact 4-Metric Strip
             CraftMetricStrip(items: [
@@ -162,14 +212,8 @@ struct ActivityHeatmapCard: View {
                 squareHeatmapBlock(current: current)
             }
         }
-        .task(id: dataSignature) {
-            let obs = observations
-            let usg = usages
-            let ref = now
-            let built = await Task.detached(priority: .utility) {
-                QuotaHeatmapEngine.build(observations: obs, usages: usg, weeks: 12, now: ref)
-            }.value
-            cachedSummary = built
+        .onChange(of: isPageActive ? input : nil, initial: true) { _, newInput in
+            if let newInput { cache.prepare(newInput, now: now) }
         }
     }
 
@@ -237,23 +281,21 @@ struct ActivityHeatmapCard: View {
             .onContinuousHover { phase in
                 switch phase {
                 case .active(let pt):
+                    guard pt.x >= 0, pt.x <= totalW, pt.y >= 0, pt.y <= totalH else {
+                        if hoveredCellIndex != nil { hoveredCellIndex = nil }
+                        return
+                    }
                     let stride = cell + gap
-                    let col = Int(pt.x / stride)
-                    let row = Int(pt.y / stride)
-                    let inCellX = pt.x - CGFloat(col) * stride <= cell
-                    let inCellY = pt.y - CGFloat(row) * stride <= cell
-                    if col >= 0, col < weeksCount, row >= 0, row < Self.gridRows, inCellX, inCellY {
-                        let idx = col * Self.gridRows + row
-                        if idx < current.cells.count {
-                            if hoveredCellIndex != idx { hoveredCellIndex = idx }
-                        } else {
-                            hoveredCellIndex = nil
-                        }
-                    } else {
+                    let col = min(max(Int(pt.x / stride), 0), weeksCount - 1)
+                    let row = min(max(Int(pt.y / stride), 0), Self.gridRows - 1)
+                    let idx = col * Self.gridRows + row
+                    if idx < current.cells.count {
+                        if hoveredCellIndex != idx { hoveredCellIndex = idx }
+                    } else if hoveredCellIndex != nil {
                         hoveredCellIndex = nil
                     }
                 case .ended:
-                    hoveredCellIndex = nil
+                    if hoveredCellIndex != nil { hoveredCellIndex = nil }
                 }
             }
         }
@@ -267,18 +309,28 @@ struct ActivityHeatmapCard: View {
     ) -> some View {
         let chartH = max(48, chartHeight)
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("24 小时高峰时段分布")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Spacer()
-                if let h = hoveredHour {
-                    Text(String(format: "%02d:00–%02d:00 · 活跃指数 %d", h.hour, (h.hour + 1) % 24, Int(h.activityScore.rounded())))
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(BrandPalette.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 6)
+                Group {
+                    if let h = hoveredHour {
+                        Text(String(format: "%02d:00–%02d:00 · 活跃指数 %d", h.hour, (h.hour + 1) % 24, Int(h.activityScore.rounded())))
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .minimumScaleFactor(0.85)
+                            .foregroundStyle(BrandPalette.accent)
+                    }
                 }
+                .frame(height: 18, alignment: .trailing)
+                .clipped()
             }
+            .frame(height: 20)
 
             GeometryReader { geo in
                 let buckets = current.hourlyDistribution
@@ -306,14 +358,14 @@ struct ActivityHeatmapCard: View {
                     .onContinuousHover { phase in
                         switch phase {
                         case .active(let pt):
-                            let idx = Int(pt.x / (barW + gap))
-                            if idx >= 0, idx < buckets.count {
-                                if hoveredHourIndex != idx { hoveredHourIndex = idx }
-                            } else {
-                                hoveredHourIndex = nil
+                            guard pt.x >= 0, pt.x <= geo.size.width, pt.y >= 0, pt.y <= chartH else {
+                                if hoveredHourIndex != nil { hoveredHourIndex = nil }
+                                return
                             }
+                            let idx = min(max(Int(pt.x / (barW + gap)), 0), buckets.count - 1)
+                            if hoveredHourIndex != idx { hoveredHourIndex = idx }
                         case .ended:
-                            hoveredHourIndex = nil
+                            if hoveredHourIndex != nil { hoveredHourIndex = nil }
                         }
                     }
 

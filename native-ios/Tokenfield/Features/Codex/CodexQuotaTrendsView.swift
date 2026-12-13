@@ -7,6 +7,7 @@ struct CodexQuotaTrendsView: View {
     @Environment(CodexQuotaAlertStore.self) private var alerts
     @Environment(CodexQuotaResetReminderStore.self) private var resets
     @Environment(\.openURL) private var openURL
+    @Environment(\.isPageActive) private var isPageActive
     @State private var selectedScopeID: String?
     @State private var kind = CodexQuotaWindowKind.primary
     @State private var range = CodexQuotaTrendRange.today
@@ -19,9 +20,9 @@ struct CodexQuotaTrendsView: View {
         return history.currentScope?.id ?? ""
     }
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
+        PageTimeline(interval: 60) { now in
             VStack(alignment: .leading, spacing: 22) {
-                recordingCard(now: context.date)
+                recordingCard(now: now)
                 if !scopeID.isEmpty {
                     NativeCard {
                         VStack(alignment: .leading, spacing: 18) {
@@ -32,7 +33,7 @@ struct CodexQuotaTrendsView: View {
                                 VStack(alignment: .leading, spacing: 14) { windowPicker; rangePicker }
                             }
                             CodexQuotaTrendChart(observations: history.observations, revision: history.historyRevision,
-                                                scopeID: scopeID, kind: kind, range: range, now: context.date)
+                                                scopeID: scopeID, kind: kind, range: range, now: now)
                         }
                     }
                 }
@@ -55,7 +56,9 @@ struct CodexQuotaTrendsView: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .task { await history.refresh() }
+        .task(id: isPageActive) {
+            if isPageActive { await history.refresh() }
+        }
         .onChange(of: history.currentScope?.id) { _, _ in selectedScopeID = nil }
         .confirmationDialog(history.hasUnreadableHistory ? "重新建立本机趋势？" : "在这台 Mac 记录额度变化？", isPresented: $confirmingEnable, titleVisibility: .visible) {
             Button(history.hasUnreadableHistory ? "备份原文件并重新开启" : "确认来源并开始记录") { Task { await enableRecording() } }
@@ -123,16 +126,18 @@ struct CodexQuotaTrendsView: View {
         }.pickerStyle(.menu).accessibilityIdentifier("codex.trends.scope")
     }
     private var windowPicker: some View {
-        Picker("额度窗口", selection: $kind) {
-            ForEach(CodexQuotaWindowKind.allCases, id: \.self) { value in Text(windowTitle(value)).tag(value) }
-        }.pickerStyle(.segmented).frame(maxWidth: 300)
-            .accessibilityIdentifier("codex.trends.window")
+        CohesiveSegmentedBar(
+            items: CodexQuotaWindowKind.allCases.map { .init($0, title: windowTitle($0)) },
+            selection: $kind
+        )
+        .accessibilityIdentifier("codex.trends.window")
     }
     private var rangePicker: some View {
-        Picker("查看时段", selection: $range) {
-            ForEach(CodexQuotaTrendRange.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }.pickerStyle(.segmented).frame(maxWidth: 220)
-            .accessibilityIdentifier("codex.trends.range")
+        CohesiveSegmentedBar(
+            items: CodexQuotaTrendRange.allCases.map { .init($0, title: $0.rawValue) },
+            selection: $range
+        )
+        .accessibilityIdentifier("codex.trends.range")
     }
     private func windowTitle(_ kind: CodexQuotaWindowKind) -> String {
         if let point = history.observations.last(where: { $0.scopeID == scopeID && $0.kind == kind }) {
