@@ -389,8 +389,14 @@ struct CodexDashboard: View {
     }
 
     private func codexQuotaCard(status: CodexStatusSummary, now: Date) -> some View {
+        func isWindowActive(_ item: CodexStatusSummary.QuotaReading) -> Bool {
+            if let resetsAt = item.observation.resetsAt {
+                return now < resetsAt
+            }
+            return item.isCurrent
+        }
         func reading(_ item: CodexStatusSummary.QuotaReading?) -> QuotaUsabilityResolver.Reading? {
-            guard let item, item.isCurrent || item.observation.remaining == 0 else { return nil }
+            guard let item, isWindowActive(item) || item.observation.remaining == 0 else { return nil }
             return item.observation.usabilityReading
         }
         let timing = QuotaUsabilityResolver.resolve(.init(fiveHour: reading(status.fiveHour), weekly: reading(status.weekly)), at: now)
@@ -411,13 +417,14 @@ struct CodexDashboard: View {
             topReset = nil
             topDimmed = true
         } else if let five = status.fiveHour {
+            let active = isWindowActive(five)
             let rem = five.observation.remaining
-            let warn = five.isCurrent && rem <= 20
-            topProgress = five.isCurrent ? rem / 100 : nil
+            let warn = active && rem <= 20
+            topProgress = active ? rem / 100 : nil
             topTint = warn ? .orange : BrandPalette.accent
-            topValue = five.isCurrent ? WorkspaceUsageLabel.percent(rem) : AppLocalization.localize("上次 \(WorkspaceUsageLabel.percent(rem))")
+            topValue = active ? WorkspaceUsageLabel.percent(rem) : AppLocalization.localize("上次 \(WorkspaceUsageLabel.percent(rem))")
             topReset = fiveDate.map { compactResetStamp($0, now: now) }
-            topDimmed = !five.isCurrent
+            topDimmed = !active
         } else {
             topProgress = nil
             topTint = BrandPalette.accent
@@ -433,13 +440,14 @@ struct CodexDashboard: View {
         let bottomDimmed: Bool
 
         if let week = status.weekly {
+            let active = isWindowActive(week)
             let rem = week.observation.remaining
-            let warn = weeklyExhausted || (week.isCurrent && rem <= 20)
-            bottomProgress = week.isCurrent ? rem / 100 : nil
+            let warn = weeklyExhausted || (active && rem <= 20)
+            bottomProgress = active ? rem / 100 : nil
             bottomTint = warn ? .orange : BrandPalette.accent
-            bottomValue = week.isCurrent ? WorkspaceUsageLabel.percent(rem) : AppLocalization.localize("上次 \(WorkspaceUsageLabel.percent(rem))")
+            bottomValue = active ? WorkspaceUsageLabel.percent(rem) : AppLocalization.localize("上次 \(WorkspaceUsageLabel.percent(rem))")
             bottomReset = weekDate.map { compactResetStamp($0, now: now) }
-            bottomDimmed = !week.isCurrent
+            bottomDimmed = !active
         } else {
             bottomProgress = nil
             bottomTint = BrandPalette.accent
@@ -448,8 +456,8 @@ struct CodexDashboard: View {
             bottomDimmed = true
         }
 
-        let topWarning = !weeklyExhausted && (status.fiveHour.map { $0.isCurrent && $0.observation.remaining <= 20 } ?? false)
-        let bottomWarning = weeklyExhausted || (status.weekly.map { $0.isCurrent && $0.observation.remaining <= 20 } ?? false)
+        let topWarning = !weeklyExhausted && (status.fiveHour.map { isWindowActive($0) && $0.observation.remaining <= 20 } ?? false)
+        let bottomWarning = weeklyExhausted || (status.weekly.map { isWindowActive($0) && $0.observation.remaining <= 20 } ?? false)
 
         return unifiedQuotaCard(
             title: "Codex",

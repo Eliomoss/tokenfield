@@ -926,7 +926,7 @@ struct SettingsView: View {
 
     /// Clean aligned single-line footer (user-facing version omits internal Build number).
     private var macCompactAboutBar: some View {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.2beta1"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.2beta2"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "11"
         let readiness = AppDistributionReadiness(
             version: version,

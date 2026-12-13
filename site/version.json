@@ -1,13 +1,12 @@
 {
-  "version": "1.1.2beta1",
-  "build": 11,
+  "version": "1.1.2beta2",
+  "build": 12,
   "releasedAt": "2026-12-13",
-  "downloadURL": "https://github.com/Lysandrazyq/tokenfield/releases/latest/download/Tokenfield-1.1.2beta1-macOS-arm64.dmg",
-  "sha256": "b78b94edacba0e2391e48273c6f1421d88ea62d86e49325731ca514268ba0f14",
+  "downloadURL": "https://github.com/Lysandrazyq/tokenfield/releases/latest/download/Tokenfield-1.1.2beta2-macOS-arm64.dmg",
+  "sha256": "b3bbe5629e75a6f9b1e781f058bf3e8ed2461c58515a921a27a79789ad5de40c",
   "notes": [
-    "AppKit 单页隔离容器（MacPageContainer）与 120Hz 原生 Core Animation 切页，恢复 macOS 原生 Liquid Glass 动效与标题栏无缝融合，彻底消除切页卡顿",
-    "第三方 Agent 一等支持：自动发现 ~/.tokenfield/agent-bridge/、内置 DeepSeek Harness / MiniMax / OpenCode 只读解析与零 Token 接入提示词，支持自定义名称与菜单栏简称（如 DSH / OC）",
-    "全中文 5h/7d 额度读数、Antigravity 双配额池实时监测与双窗口真实可用性裁决（周额度用尽不再误报 5h 重置），概览卡片等高对齐",
-    "修复菜单栏胶囊双边框叠影与近 12 周热力图悬停跳动，新增菜单栏胶囊「空闲时自动隐藏」开关；GitHub 主页卡片全面支持第三方 Agent 与异步预览"
+    "修复 Codex 5h/7d 额度环与菜单栏弹窗过早变灰：统一改按 resetsAt 判断窗口活跃状态，不再在任务结束满 5 分钟后误灰为「上次 XX%」",
+    "提升 CodexLogReader 单行上限至 1 MB（防止长回执行被截断），并将当天本地/UTC sessions/YYYY/MM/DD 子目录纳入 kqueue 监听",
+    "完整包含 v1.1.2beta1 全部升级：AppKit 单页隔离容器与 120Hz 原生 Liquid Glass、第三方 Agent 一等支持与自定义简称、Antigravity 双配额池与双窗口真实可用性提醒"
   ]
 }

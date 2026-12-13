@@ -34,7 +34,7 @@ public actor CodexLogReader: AgentTelemetryProvider {
     private var indexModified: Date?
     private var discoveryWarnings = 0
     private let sessionLimit = 30
-    private let maximumLine = 262_144
+    private let maximumLine = 1_048_576
     private let initialTail = 131_072
     private let incrementalLimit = 1_048_576
 
@@ -47,13 +47,28 @@ public actor CodexLogReader: AgentTelemetryProvider {
         try refresh(now: now).sessions.map(\.agentSummary)
     }
 
-    /// Returns sessions root, latest date folder, session index, and recent rollout logs for kqueue watching.
+    /// Returns sessions root, current date hierarchy, session index, and recent rollout logs for kqueue watching.
     public func watchTargets() -> [URL] {
         var targets: [URL] = [sessionsRoot]
         let manager = FileManager.default
         let indexURL = root.appendingPathComponent("session_index.jsonl")
         if root.lastPathComponent != "sessions", manager.fileExists(atPath: indexURL.path), !isLink(indexURL), allowed(indexURL) {
             targets.append(indexURL)
+        }
+        // Watch today's YYYY / MM / DD hierarchy (local & UTC) so brand-new rollouts fire kqueue immediately.
+        let now = Date()
+        for tz in [TimeZone.current, TimeZone(secondsFromGMT: 0)!] {
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = tz
+            let c = cal.dateComponents([.year, .month, .day], from: now)
+            if let y = c.year, let m = c.month, let d = c.day {
+                let yURL = sessionsRoot.appendingPathComponent(String(format: "%04d", y), isDirectory: true)
+                let mURL = yURL.appendingPathComponent(String(format: "%02d", m), isDirectory: true)
+                let dURL = mURL.appendingPathComponent(String(format: "%02d", d), isDirectory: true)
+                for folder in [yURL, mURL, dURL] where manager.fileExists(atPath: folder.path) && !isLink(folder) && allowed(folder) {
+                    targets.append(folder)
+                }
+            }
         }
         let recentSessions = files.lazy.filter { self.cursors[$0]?.accumulator.isGuardianReview == false }.prefix(4)
         let recentReviews = files.lazy.filter { self.cursors[$0]?.accumulator.isGuardianReview == true }.prefix(2)

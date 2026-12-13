@@ -578,10 +578,16 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         model.antigravityQuota = latestAntigravityConnected ? latestAntigravity?.quotaBridge : nil
         model.thirdPartyReports = latestThirdPartyReports
         if let summary = latestProgress?.statusSummary {
-            model.fiveHourRemaining = summary.fiveHour?.isCurrent == true ? summary.fiveHour?.observation.remaining : nil
-            model.fiveHourResetsAt = summary.fiveHour?.isCurrent == true ? summary.fiveHour?.observation.resetsAt : nil
-            model.weeklyRemaining = summary.weekly?.isCurrent == true ? summary.weekly?.observation.remaining : nil
-            model.weeklyResetsAt = summary.weekly?.isCurrent == true ? summary.weekly?.observation.resetsAt : nil
+            let fiveActive = summary.fiveHour.map { item in
+                item.observation.resetsAt.map { now < $0 } ?? item.isCurrent
+            } ?? false
+            let weekActive = summary.weekly.map { item in
+                item.observation.resetsAt.map { now < $0 } ?? item.isCurrent
+            } ?? false
+            model.fiveHourRemaining = fiveActive ? summary.fiveHour?.observation.remaining : nil
+            model.fiveHourResetsAt = fiveActive ? summary.fiveHour?.observation.resetsAt : nil
+            model.weeklyRemaining = weekActive ? summary.weekly?.observation.remaining : nil
+            model.weeklyResetsAt = weekActive ? summary.weekly?.observation.resetsAt : nil
         }
 
         struct RankedSession {
