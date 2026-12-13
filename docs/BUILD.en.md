@@ -10,13 +10,13 @@ Open `native-ios/Tokenfield.xcodeproj` in Xcode:
 - Select the `TokenfieldMac` scheme for macOS.
 - Select the `Tokenfield` scheme for iOS.
 
-To package a macOS Release DMG from the repository root:
+To build the Apple Silicon (`arm64`) macOS Release app from the command line:
 
 ```sh
-zsh './打包Mac安装包.command'
+xcodebuild -project native-ios/Tokenfield.xcodeproj -scheme TokenfieldMac -configuration Release -destination 'generic/platform=macOS' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
 ```
 
-Artifacts are written to `releases/` along with a `.sha256` checksum file. The packaging script uses ad-hoc signing without Apple notarization. If you wish to distribute with Developer ID signing, notarization, or iCloud entitlements, configure your own signing team locally and never commit certificates or private configs.
+If you wish to distribute with Developer ID signing, notarization, or iCloud entitlements, configure your own signing team locally and never commit certificates or private configs.
 
 ## Running Native Tests
 

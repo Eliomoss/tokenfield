@@ -10,13 +10,13 @@
 - macOS 选择 `TokenfieldMac` scheme
 - iOS 选择 `Tokenfield` scheme
 
-在项目根目录构建 Apple Silicon（`arm64`）Mac 安装包：
+使用命令行构建 Apple Silicon（`arm64`）Mac Release 版本：
 
 ```sh
-zsh './打包Mac安装包.command'
+xcodebuild -project native-ios/Tokenfield.xcodeproj -scheme TokenfieldMac -configuration Release -destination 'generic/platform=macOS' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
 ```
 
-输出为 `releases/` 中的 `.dmg` 与 `.sha256` 校验文件。脚本默认使用临时签名，不进行 Apple 公证；如需正式 Developer ID 签名、公证或 iCloud 分发，请在本机自行配置签名团队，切勿提交私钥、证书或本地开发配置。
+如需正式 Developer ID 签名、公证或 iCloud 分发，请在本机自行配置签名团队，切勿提交私钥、证书或本地开发配置。
 
 ## 本地回归测试
 

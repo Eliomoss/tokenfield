@@ -4,7 +4,7 @@
 
 > Glanceable progress. Effortless quota tracking. A native macOS companion built in Swift & SwiftUI for monitoring live AI coding agents, dual-arc 5h/7d quotas, multi-currency subscriptions, and **local SVG GitHub Profile Cards**.
 
-[Download for Mac (v1.1.1 · Apple Silicon)](https://github.com/Lysandrazyq/tokenfield/releases/latest) · [Website](https://lysandrazyq.github.io/tokenfield/?lang=en) · [Changelog](CHANGELOG.md) · [Build Guide](docs/BUILD.en.md)
+[Download for Mac (v1.1.2beta1 · Apple Silicon)](https://github.com/Lysandrazyq/tokenfield/releases/latest) · [Website](https://lysandrazyq.github.io/tokenfield/?lang=en) · [Changelog](CHANGELOG.md) · [Build Guide](docs/BUILD.en.md)
 
 <p>
   <a href="https://www.producthunt.com/products/tokenfield?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-tokenfield" target="_blank" rel="noopener noreferrer">
@@ -117,7 +117,7 @@ brew upgrade --cask lysandrazyq/tap/tokenfield
 
 ### Option 2: Download the DMG
 
-1. Download `Tokenfield-1.1.1-macOS-arm64.dmg` from [GitHub Releases](https://github.com/Lysandrazyq/tokenfield/releases/latest).
+1. Download `Tokenfield-1.1.2beta1-macOS-arm64.dmg` from [GitHub Releases](https://github.com/Lysandrazyq/tokenfield/releases/latest).
 2. Quit any previous version first, then drag **Tokenfield (`额度终端.app`)** into `Applications`.
 
 > **First-Launch Note**: Open-source builds are ad-hoc signed (not Apple notarized). Verify the `.sha256` checksum if desired, then open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -dr com.apple.quarantine "/Applications/额度终端.app"`.
@@ -130,8 +130,8 @@ brew upgrade --cask lysandrazyq/tap/tokenfield
 # Run all native Swift tests (TokenfieldCore / Monitor / Backup / Quota / Installer)
 zsh scripts/verify-tokenfield-native.zsh
 
-# Build an Apple Silicon (arm64) macOS DMG
-zsh ./打包Mac安装包.command
+# Build Apple Silicon (arm64) macOS Release app
+xcodebuild -project native-ios/Tokenfield.xcodeproj -scheme TokenfieldMac -configuration Release -destination 'generic/platform=macOS' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
 ```
 
 See [docs/BUILD.en.md](docs/BUILD.en.md) for full build details and [CREDITS.md](CREDITS.md) for third-party acknowledgments.

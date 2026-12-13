@@ -20,4 +20,4 @@ swift test --package-path native-mac-installer --scratch-path .build/MacInstalle
 zsh scripts/build-mac-uninstaller.zsh /private/tmp/TokenfieldUninstaller 1.1.4 7
 ```
 
-正式本地打包入口是根目录「打包Mac安装包.command」。助手版本参数取自本次构建的主应用，不需要手工维护。该入口会干净构建主应用、构建两个架构的助手、签名、生成并验证 DMG。当前应用和助手均为临时签名，正式分发仍需 Developer ID 与公证。
+助手版本参数取自本次构建的主应用，不需要手工维护。当前应用和助手默认均为临时签名，正式分发仍需 Developer ID 与公证。

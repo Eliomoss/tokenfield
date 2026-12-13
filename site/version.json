@@ -1,13 +1,13 @@
 {
-  "version": "1.1.1",
-  "build": 10,
-  "releasedAt": "2026-12-07",
-  "downloadURL": "https://github.com/Lysandrazyq/tokenfield/releases/latest/download/Tokenfield-1.1.1-macOS-arm64.dmg",
-  "sha256": "cd45f33ec8322a40f0444b17689687a836d88d87e3cfd4fc000d9276ea6b137e",
+  "version": "1.1.2beta1",
+  "build": 11,
+  "releasedAt": "2026-12-13",
+  "downloadURL": "https://github.com/Lysandrazyq/tokenfield/releases/latest/download/Tokenfield-1.1.2beta1-macOS-arm64.dmg",
+  "sha256": "e82cc7631a12b7dfcf43457870d00955dc653011804b734002e8a887d2499fd0",
   "notes": [
-    "macOS 26/27 Liquid Glass 视觉与 WindowServer 级零耗动效：呼吸点与音波改由独立 CALayer GPU 驱动，稳态 CPU 0.0%–0.1%，并锁定单主窗口杜绝双开",
-    "重构多智能体等权概览页，内置单次 GPU Canvas 绘制的 1:1 正方形 12 周消耗热力图与 24 小时高峰时段分布",
-    "菜单栏胶囊支持最多 4 项并发任务独立分格（Agent·阶段），展开弹窗对齐 macOS 原生标准字号；点击审批/提权系统通知直达宿主应用",
-    "GitHub 主页卡片新增自定义定时自动同步间隔（30m / 1h / 3h / 6h / 12h / 每天及 15 分钟步进微调），原地覆盖 4 张 SVG 零残留"
+    "AppKit 单页隔离容器（MacPageContainer）与 120Hz 原生 Core Animation 切页，恢复 macOS 原生 Liquid Glass 动效与标题栏无缝融合，彻底消除切页卡顿",
+    "第三方 Agent 一等支持：自动发现 ~/.tokenfield/agent-bridge/、内置 DeepSeek Harness / MiniMax / OpenCode 只读解析与零 Token 接入提示词，支持自定义名称与菜单栏简称（如 DSH / OC）",
+    "全中文 5h/7d 额度读数、Antigravity 双配额池实时监测与双窗口真实可用性裁决（周额度用尽不再误报 5h 重置），概览卡片等高对齐",
+    "修复菜单栏胶囊双边框叠影与近 12 周热力图悬停跳动，新增菜单栏胶囊「空闲时自动隐藏」开关；GitHub 主页卡片全面支持第三方 Agent 与异步预览"
   ]
 }

@@ -1,5 +1,23 @@
 # 更新日志 · Changelog
 
+## v1.1.2beta1（Build 11）— 2026-12-13
+
+### 架构级流畅度、第三方 Agent 一等支持与双窗口智能提醒
+
+- **AppKit 单页隔离容器（`MacPageContainer`）与 120Hz 原生切页**：每个页面独立托管 `NSHostingController` / `AttributeGraph`，隐藏页离树即暂停定时刷新与布局计算；切页动效由 120Hz 原生 Core Animation 驱动，彻底消除切页卡顿。
+- **恢复 macOS 原生 Liquid Glass 动效 & 侧栏精简**：重构 `CohesiveSegmentedBar` 与侧栏选中滑轨，窗口标题栏与画布背景无缝融合；侧栏收敛为「监测 / 分享 / 账本 / 偏好」，并将月度账单与费用对比整合为「订阅账本」。
+- **第三方 Agent 一等支持与自定义简称**：
+  - 自动发现 `~/.tokenfield/agent-bridge/<agent-id>.json`（协议见 `docs/AGENT-BRIDGE.md`），设置页内置「一键复制接入提示词」，优先以本机只读方式零 Token 消耗完成接入。
+  - 新增 **DeepSeek Harness**、**MiniMax**、**OpenCode** 等本地目录只读解析；接入后在「设置 → 显示的 Agent」独立开关，并与内置 5 源一致进入实时进度、菜单栏胶囊与 GitHub 主页卡片。
+  - 支持自定义任意内置或第三方 Agent 的显示名称与菜单栏简称（如 `DSH`、`OC`）。
+- **全中文额度口径、Antigravity 双池配额与双窗口真实可用裁决（`QuotaUsabilityResolver`）**：
+  - 统一中文化展示 5 小时 / 7 天剩余额度，概览页 Codex 与 Antigravity 多卡等高对齐；独立解析 Antigravity `Gemini` 与 `Claude / GPT` 双池配额。
+  - 修复周额度已耗尽却误报 5 小时重置的问题：仅在所有受限窗口恢复、Agent 真正可用时触发恢复通知。
+- **菜单栏灵动胶囊、热力图与 GitHub 卡片升级**：
+  - 修复菜单栏胶囊双边框叠影，新增「空闲时自动隐藏」开关（空闲 30 秒自动隐藏，新任务/待审批立即显示），支持第三方 Agent 完成闪烁。
+  - 修复近 12 周热力图与 24 小时高峰分布快速滑动悬停跳动；GitHub 主页卡片支持第三方 Agent、后台异步渲染与加宽名称列；设置页双栏重新对齐并补充语言切换重启提示。
+  - 开启二进制 `.strings` 输出与本地化查表缓存，后台异步合并同步账本；`TokenfieldCore` 单元测试扩充至 **239 项**。
+
 ## v1.1.1（Build 10）— 2026-12-07
 
 ### 视觉、动效与性能大升级
