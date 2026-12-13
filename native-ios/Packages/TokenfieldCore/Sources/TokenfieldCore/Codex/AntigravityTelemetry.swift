@@ -605,12 +605,13 @@ public actor AntigravityLogReader: AgentTelemetryProvider {
                 }
             }
 
-            // Anchor to the most recent user message (resets on every new message sent in this session)
+            // Anchor to the most recent plausible user message (resets on every new message sent in this session)
             let startedAt = [transcript?.currentTurnStartedAt, row?.lastUserInputTime]
                 .compactMap { $0 }
-                .filter { $0 <= now.addingTimeInterval(30) }
+                .filter { $0.timeIntervalSince1970 >= Self.minimumValidTimestamp && $0 <= now.addingTimeInterval(30) }
                 .max()
-                ?? transcript?.activities.first?.timestamp
+                ?? (transcript?.activities.first?.timestamp)
+                    .flatMap { $0.timeIntervalSince1970 >= Self.minimumValidTimestamp ? $0 : nil }
 
             sessions.append(AntigravitySessionSnapshot(
                 id: String(id.prefix(160)),
@@ -1192,23 +1193,34 @@ public actor AntigravityLogReader: AgentTelemetryProvider {
         return name.isEmpty ? nil : String(name.prefix(120))
     }
 
+    /// Reject Go zero values (`0001-01-01T00:00:00Z`), Unix epoch `0`, and corrupted pre-2000 timestamps.
+    private static let minimumValidTimestamp: TimeInterval = 946_684_800 // 2000-01-01T00:00:00Z
+
     public static func parseTimestamp(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(trimmed) {
-            return date
+        let parsed: Date? = {
+            if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(trimmed) {
+                return date
+            }
+            if let date = try? Date.ISO8601FormatStyle().parse(trimmed) {
+                return date
+            }
+            let normalized = trimmed.replacingOccurrences(of: " ", with: "T")
+            if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(normalized) {
+                return date
+            }
+            if let date = try? Date.ISO8601FormatStyle().parse(normalized) {
+                return date
+            }
+            return nil
+        }()
+        guard let date = parsed,
+              date.timeIntervalSince1970.isFinite,
+              date.timeIntervalSince1970 >= minimumValidTimestamp else {
+            return nil
         }
-        if let date = try? Date.ISO8601FormatStyle().parse(trimmed) {
-            return date
-        }
-        let normalized = trimmed.replacingOccurrences(of: " ", with: "T")
-        if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(normalized) {
-            return date
-        }
-        if let date = try? Date.ISO8601FormatStyle().parse(normalized) {
-            return date
-        }
-        return nil
+        return date
     }
 }
 

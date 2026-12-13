@@ -984,7 +984,7 @@ struct LiveExecutionStageStrip: View {
                     .background(Color.primary.opacity(0.055), in: Capsule(style: .continuous))
             }
 
-            if let startedAt {
+            if let startedAt = validLiveTimerStartDate(startedAt) {
                 HStack(spacing: 3.5) {
                     Image(systemName: "clock")
                         .font(.system(size: 9.5, weight: .semibold))
@@ -1040,7 +1040,7 @@ struct LiveStageCompactBadge: View {
                 Text("· \(stepCount) 步")
                     .font(.caption2.monospacedDigit())
                     .opacity(0.85)
-            } else if let startedAt {
+            } else if let startedAt = validLiveTimerStartDate(startedAt) {
                 Text("·")
                     .font(.caption2)
                     .opacity(0.7)
@@ -1054,6 +1054,16 @@ struct LiveStageCompactBadge: View {
         .padding(.vertical, 3)
         .background(tone.opacity(0.12), in: Capsule(style: .continuous))
     }
+}
+
+/// Guards live `.timer` displays against sentinel dates such as Go's `0001-01-01T00:00:00Z` or Unix epoch `0`.
+func validLiveTimerStartDate(_ date: Date?, now: Date = Date()) -> Date? {
+    guard let date else { return nil }
+    let ts = date.timeIntervalSince1970
+    guard ts.isFinite, ts >= 946_684_800 else { return nil } // >= 2000-01-01
+    let elapsed = now.timeIntervalSince(date)
+    guard elapsed >= -60, elapsed <= 7 * 86_400 else { return nil }
+    return date
 }
 
 /// Zero-CPU WindowServer CoreAnimation 3-bar equalizer wave on macOS (retained only for legacy references).

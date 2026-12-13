@@ -410,15 +410,17 @@ struct LiveElapsedBadge: View {
     let startedAt: Date
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text("已运行")
-            Text(startedAt, style: .timer)
+        if let validStart = validLiveTimerStartDate(startedAt) {
+            HStack(spacing: 4) {
+                Text("已运行")
+                Text(validStart, style: .timer)
+            }
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.primary.opacity(0.06), in: Capsule())
         }
-        .font(.caption.weight(.semibold).monospacedDigit())
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(Color.primary.opacity(0.06), in: Capsule())
     }
 }
 #endif

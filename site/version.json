@@ -3,7 +3,7 @@
   "build": 11,
   "releasedAt": "2026-12-13",
   "downloadURL": "https://github.com/Lysandrazyq/tokenfield/releases/latest/download/Tokenfield-1.1.2beta1-macOS-arm64.dmg",
-  "sha256": "e82cc7631a12b7dfcf43457870d00955dc653011804b734002e8a887d2499fd0",
+  "sha256": "b78b94edacba0e2391e48273c6f1421d88ea62d86e49325731ca514268ba0f14",
   "notes": [
     "AppKit 单页隔离容器（MacPageContainer）与 120Hz 原生 Core Animation 切页，恢复 macOS 原生 Liquid Glass 动效与标题栏无缝融合，彻底消除切页卡顿",
     "第三方 Agent 一等支持：自动发现 ~/.tokenfield/agent-bridge/、内置 DeepSeek Harness / MiniMax / OpenCode 只读解析与零 Token 接入提示词，支持自定义名称与菜单栏简称（如 DSH / OC）",

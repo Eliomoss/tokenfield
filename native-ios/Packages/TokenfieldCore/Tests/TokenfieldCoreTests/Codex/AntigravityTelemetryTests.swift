@@ -346,4 +346,11 @@ final class AntigravityTelemetryTests: XCTestCase {
             XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
         }
     }
+
+    func testParseTimestampRejectsGoZeroAndEpochDates() {
+        XCTAssertNil(AntigravityLogReader.parseTimestamp("0001-01-01T00:00:00Z"))
+        XCTAssertNil(AntigravityLogReader.parseTimestamp("0001-01-01 00:00:00"))
+        XCTAssertNil(AntigravityLogReader.parseTimestamp("1970-01-01T00:00:00Z"))
+        XCTAssertNotNil(AntigravityLogReader.parseTimestamp("2026-12-13T04:36:52.123Z"))
+    }
 }
