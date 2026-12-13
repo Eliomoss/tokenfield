@@ -219,8 +219,8 @@
     const langSuffix = currentLang === 'en' ? '-en' : '';
     const statsEl = document.getElementById('ghCardStatsPreview');
     const dailyEl = document.getElementById('ghCardDailyPreview');
-    if (statsEl) statsEl.src = `assets/sample-stats${langSuffix}${dark ? '-dark' : ''}.svg?v=106`;
-    if (dailyEl) dailyEl.src = `assets/sample-daily${langSuffix}${dark ? '-dark' : ''}.svg?v=106`;
+    if (statsEl) statsEl.src = `assets/sample-stats${langSuffix}${dark ? '-dark' : ''}.svg?v=112`;
+    if (dailyEl) dailyEl.src = `assets/sample-daily${langSuffix}${dark ? '-dark' : ''}.svg?v=112`;
     document.querySelectorAll('[data-cardtheme]').forEach((b) => {
       b.setAttribute('aria-pressed', String(b.dataset.cardtheme === theme));
     });
@@ -230,7 +230,7 @@
     const dark = theme === 'dark';
     root.dataset.theme = theme;
     themeToggle?.setAttribute('aria-pressed', String(dark));
-    const icon = dark ? 'assets/app-icon-dark.png?v=106' : 'assets/app-icon.png?v=106';
+    const icon = dark ? 'assets/app-icon-dark.png?v=112' : 'assets/app-icon.png?v=112';
     if (brandIcon) brandIcon.src = icon;
     if (specIcon) specIcon.src = icon;
     syncCardTheme(theme);
@@ -240,8 +240,8 @@
   // 3D Coverflow Stage
   const order = ['live', 'overview'];
   const screenMedia = {
-    live: { src: 'assets/mac-live-progress-web.jpg?v=106', raw: 'assets/mac-live-progress.jpg?v=106' },
-    overview: { src: 'assets/mac-overview-web.jpg?v=106', raw: 'assets/mac-overview.jpg?v=106' }
+    live: { src: 'assets/mac-live-progress-web.jpg?v=112', raw: 'assets/mac-live-progress.jpg?v=112' },
+    overview: { src: 'assets/mac-overview-web.jpg?v=112', raw: 'assets/mac-overview.jpg?v=112' }
   };
 
   const cfCards = Array.from(document.querySelectorAll('[data-cf]'));
