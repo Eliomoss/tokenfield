@@ -7,6 +7,7 @@ public struct GitHubCardAggregationInput: Sendable {
     public var geminiCLISnapshot: ExternalAgentMonitorSnapshot?
     public var cursorSnapshot: ExternalAgentMonitorSnapshot?
     public var thirdPartyReports: [AgentBridgeReport]
+    public var thirdPartyPricing: [String: ThirdPartyAgentPricingConfig]
     public var accounts: [Account]
     public var usages: [Usage]
     public var catalog: Catalog
@@ -19,6 +20,7 @@ public struct GitHubCardAggregationInput: Sendable {
         geminiCLISnapshot: ExternalAgentMonitorSnapshot? = nil,
         cursorSnapshot: ExternalAgentMonitorSnapshot? = nil,
         thirdPartyReports: [AgentBridgeReport] = [],
+        thirdPartyPricing: [String: ThirdPartyAgentPricingConfig] = [:],
         accounts: [Account] = [],
         usages: [Usage] = [],
         catalog: Catalog = .bundled,
@@ -30,6 +32,7 @@ public struct GitHubCardAggregationInput: Sendable {
         self.geminiCLISnapshot = geminiCLISnapshot
         self.cursorSnapshot = cursorSnapshot
         self.thirdPartyReports = thirdPartyReports
+        self.thirdPartyPricing = thirdPartyPricing
         self.accounts = accounts
         self.usages = usages
         self.catalog = catalog
@@ -461,17 +464,29 @@ public enum GitHubCardAggregator {
             byDate[key.day] = rec
         }
 
-        // 6. Third-party Agent Bridge daily token usage (DeepSeek Harness, Qwen Code, etc.)
+        // 6. Third-party Agent Bridge daily token usage & resolved API spend (DeepSeek Harness, Qwen Code, OpenCode, etc.)
+        let builtInIDs: Set<String> = ["codex", "antigravity", "claude-code", "claude_code", "gemini-cli", "gemini_cli", "cursor"]
         for report in input.thirdPartyReports {
+            let userPricing = input.thirdPartyPricing[report.id]
+            let isDuplicateBuiltIn = builtInIDs.contains(report.id.lowercased())
             for item in report.dailyUsage {
-                guard let tokens = item.totalTokens, tokens > 0,
-                      item.date.count == 10, DateCodec.date(item.date) != nil else {
-                    continue
-                }
+                guard item.date.count == 10, DateCodec.date(item.date) != nil else { continue }
+                let tokens = item.totalTokens ?? max(0, (item.inputTokens ?? 0) + (item.outputTokens ?? 0))
+                let resolvedCost = isDuplicateBuiltIn ? nil : AgentCostResolver.resolve(
+                    usage: item,
+                    report: report,
+                    userConfig: userPricing,
+                    catalog: input.catalog,
+                    settings: input.settings
+                )
+                guard tokens > 0 || (resolvedCost?.costUSD ?? 0) > 0 else { continue }
                 var rec = byDate[item.date] ?? GitHubCardDailyRecord(date: item.date)
                 let existing = rec.tokens(forThirdParty: report.id)
                 if tokens > existing {
                     rec.setTokens(tokens, forThirdParty: report.id)
+                }
+                if let costUSD = resolvedCost?.costUSD, costUSD > 0 {
+                    rec.addEstimatedCostUSD(costUSD)
                 }
                 byDate[item.date] = rec
             }
@@ -565,9 +580,11 @@ public enum GitHubCardAggregator {
             customPerSource = allCustomSourceTotals
         }
 
-        let equivalentAPIValue: Double? = hasAnyCost
-            ? Finance.convert(totalCostUSD, from: .usd, to: settings.displayCurrency, settings: settings)
-            : nil
+        let targetCurrency = options.currencyOverride ?? settings.effectiveDisplayCurrency
+        let convertedAPI = Finance.convertFromUSD(totalCostUSD, to: targetCurrency, settings: settings)
+        let equivalentAPIValue: Double? = hasAnyCost ? convertedAPI.amount : nil
+        let finalDisplayCurrency = convertedAPI.currency
+        let legacyDisplayCurrency = finalDisplayCurrency.legacyCurrency ?? settings.displayCurrency
 
         // Build exact N-day local-timezone series ending today
         var rawPoints: [(date: String, tokens: Int64)] = []
@@ -614,7 +631,8 @@ public enum GitHubCardAggregator {
             cumulativeTokens: cumulative,
             todayTokens: todayTokens,
             equivalentAPIValue: equivalentAPIValue,
-            displayCurrency: settings.displayCurrency,
+            displayCurrency: legacyDisplayCurrency,
+            resolvedDisplayCurrency: finalDisplayCurrency,
             perSourceTotals: perSource,
             customSourceTotals: customPerSource,
             dailySeries: dailySeries,

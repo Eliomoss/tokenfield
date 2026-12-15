@@ -233,9 +233,12 @@ struct WelcomeView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         CohesiveSegmentedBar(
-                            items: Currency.allCases.map { .init($0, title: $0.shortLabel) },
+                            items: [
+                                .init(Currency.cny, title: Currency.cny.shortLabel),
+                                .init(Currency.usd, title: Currency.usd.shortLabel)
+                            ],
                             selection: Binding(
-                                get: { store.settings.displayCurrency },
+                                get: { store.settings.effectiveDisplayCurrency.code == "USD" ? .usd : .cny },
                                 set: { _ = store.setDisplayCurrency($0) }
                             )
                         )
@@ -523,7 +526,7 @@ struct WelcomeView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("语言与默认币种")
                                 .font(.subheadline.weight(.semibold))
-                            Text("\(languageDisplayLabel) · \(store.settings.displayCurrency.displayName)")
+                            Text("\(languageDisplayLabel) · \(store.settings.effectiveDisplayCurrency.displayName)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

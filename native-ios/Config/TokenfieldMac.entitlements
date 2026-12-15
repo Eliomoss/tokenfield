@@ -42,6 +42,10 @@
 		<string>/.gemini/antigravity/brain/</string>
 		<string>/.gemini/antigravity/plugin_data/tokenfield-quota/</string>
 		<string>/.tokenfield/agent-bridge/</string>
+		<string>/Library/Mobile Documents/com~apple~CloudDocs/DeepSeek Harness/</string>
+		<string>/.qwen/</string>
+		<string>/.minimax/</string>
+		<string>/.workbuddy/</string>
 		<string>/.gitconfig</string>
 		<string>/.config/git/</string>
 		<string>/.config/gh/</string>

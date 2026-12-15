@@ -43,6 +43,39 @@ public struct AgentBridgeReport: Equatable, Identifiable, Sendable {
         }
     }
 
+    public struct PricingHint: Codable, Equatable, Hashable, Sendable {
+        public let model: String?
+        public let inputPerMillion: Double
+        public let cachedInputPerMillion: Double?
+        public let outputPerMillion: Double
+        public let currency: String?
+
+        public init(
+            model: String? = nil,
+            inputPerMillion: Double,
+            cachedInputPerMillion: Double? = nil,
+            outputPerMillion: Double,
+            currency: String? = nil
+        ) {
+            self.model = model
+            self.inputPerMillion = inputPerMillion
+            self.cachedInputPerMillion = cachedInputPerMillion
+            self.outputPerMillion = outputPerMillion
+            self.currency = currency
+        }
+
+        fileprivate var isValid: Bool {
+            guard inputPerMillion.isFinite, (0...100_000).contains(inputPerMillion),
+                  outputPerMillion.isFinite, (0...100_000).contains(outputPerMillion),
+                  cachedInputPerMillion.map({ $0.isFinite && (0...100_000).contains($0) }) ?? true,
+                  model.map({ AgentBridgeReport.isShortText($0, maximum: 80) }) ?? true,
+                  currency.map({ !DisplayCurrency.normalizedCode($0).isEmpty }) ?? true else {
+                return false
+            }
+            return inputPerMillion > 0 || outputPerMillion > 0 || (cachedInputPerMillion ?? 0) > 0
+        }
+    }
+
     public struct DailyUsage: Decodable, Equatable, Identifiable, Sendable {
         public let date: String
         public let totalTokens: Int64?
@@ -51,13 +84,17 @@ public struct AgentBridgeReport: Equatable, Identifiable, Sendable {
         public let cachedTokens: Int64?
         public let outputTokens: Int64?
         public let model: String?
+        public let costUSD: Double?
+        public let cost: Double?
+        public let currency: String?
 
         public var id: String { date }
 
         public init(
             date: String, totalTokens: Int64?, requests: Int64?,
             inputTokens: Int64? = nil, cachedTokens: Int64? = nil,
-            outputTokens: Int64? = nil, model: String? = nil
+            outputTokens: Int64? = nil, model: String? = nil,
+            costUSD: Double? = nil, cost: Double? = nil, currency: String? = nil
         ) {
             self.date = date
             self.totalTokens = totalTokens
@@ -66,15 +103,21 @@ public struct AgentBridgeReport: Equatable, Identifiable, Sendable {
             self.cachedTokens = cachedTokens
             self.outputTokens = outputTokens
             self.model = model
+            self.costUSD = costUSD
+            self.cost = cost
+            self.currency = currency
         }
 
         fileprivate var isValid: Bool {
-            guard totalTokens != nil || requests != nil,
+            guard totalTokens != nil || requests != nil || costUSD != nil || cost != nil,
                   totalTokens.map({ $0 >= 0 }) ?? true,
                   requests.map({ $0 >= 0 }) ?? true,
                   inputTokens.map({ $0 >= 0 }) ?? true,
                   cachedTokens.map({ $0 >= 0 }) ?? true,
                   outputTokens.map({ $0 >= 0 }) ?? true,
+                  costUSD.map({ $0.isFinite && (0...1_000_000).contains($0) }) ?? true,
+                  cost.map({ $0.isFinite && (0...100_000_000).contains($0) }) ?? true,
+                  currency.map({ !DisplayCurrency.normalizedCode($0).isEmpty }) ?? true,
                   model.map({ AgentBridgeReport.isShortText($0, maximum: 80) }) ?? true,
                   let parsed = try? AgentBridgeReport.dayFormat(timeZone: .gmt).parse(date) else { return false }
             return AgentBridgeReport.dayKey(for: parsed, timeZone: .gmt) == date
@@ -88,6 +131,27 @@ public struct AgentBridgeReport: Equatable, Identifiable, Sendable {
     public let sessions: [ExternalAgentSessionSnapshot]
     public let quotaWindows: [QuotaWindow]
     public let dailyUsage: [DailyUsage]
+    public let pricing: PricingHint?
+
+    public init(
+        id: String,
+        displayName: String,
+        updatedAt: Date,
+        providesSessionStatus: Bool,
+        sessions: [ExternalAgentSessionSnapshot],
+        quotaWindows: [QuotaWindow],
+        dailyUsage: [DailyUsage],
+        pricing: PricingHint? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.updatedAt = updatedAt
+        self.providesSessionStatus = providesSessionStatus
+        self.sessions = sessions
+        self.quotaWindows = quotaWindows
+        self.dailyUsage = dailyUsage
+        self.pricing = pricing
+    }
 
     public var source: DevTaskSource { .thirdParty(id: id, name: displayName) }
 
@@ -106,7 +170,8 @@ public struct AgentBridgeReport: Equatable, Identifiable, Sendable {
             providesSessionStatus: providesSessionStatus,
             sessions: updatedSessions,
             quotaWindows: quotaWindows,
-            dailyUsage: dailyUsage
+            dailyUsage: dailyUsage,
+            pricing: pricing
         )
     }
 
@@ -127,6 +192,7 @@ public struct AgentBridgeReport: Equatable, Identifiable, Sendable {
         let sessions: [SessionRecord]?
         let quotaWindows: [QuotaWindow]?
         let dailyUsage: [DailyUsage]?
+        let pricing: PricingHint?
     }
 
     private struct SessionRecord: Decodable {
@@ -197,7 +263,8 @@ public struct AgentBridgeReport: Equatable, Identifiable, Sendable {
               quotas.count <= 16, Set(quotas.map(\.id)).count == quotas.count,
               quotas.allSatisfy({ $0.isValid(at: value.updatedAt) }),
               usage.count <= 90, Set(usage.map(\.date)).count == usage.count,
-              usage.allSatisfy(\.isValid) else {
+              usage.allSatisfy(\.isValid),
+              value.pricing.map(\.isValid) ?? true else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Invalid Tokenfield Agent Bridge v1 report"))
         }
         let source = DevTaskSource.thirdParty(id: value.agentId, name: value.displayName)
@@ -214,7 +281,8 @@ public struct AgentBridgeReport: Equatable, Identifiable, Sendable {
         }
         return Self(id: value.agentId, displayName: value.displayName, updatedAt: value.updatedAt,
                     providesSessionStatus: value.sessions != nil,
-                    sessions: projectedSessions, quotaWindows: quotas, dailyUsage: usage.sorted { $0.date > $1.date })
+                    sessions: projectedSessions, quotaWindows: quotas, dailyUsage: usage.sorted { $0.date > $1.date },
+                    pricing: value.pricing)
     }
 }
 

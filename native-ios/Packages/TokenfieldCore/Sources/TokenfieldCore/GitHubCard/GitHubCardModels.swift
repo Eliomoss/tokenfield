@@ -208,6 +208,19 @@ public enum GitHubCardLanguage: String, Codable, CaseIterable, Hashable, Sendabl
     }
 }
 
+/// Currency override choice for the GitHub Profile Card's "Equivalent API Value" metric.
+public enum GitHubCardCurrencyChoice: Codable, Equatable, Hashable, Sendable {
+    case followApp
+    case fixed(DisplayCurrency)
+
+    public func resolved(for settings: AppSettings) -> DisplayCurrency {
+        switch self {
+        case .followApp: return settings.effectiveDisplayCurrency
+        case .fixed(let currency): return currency
+        }
+    }
+}
+
 /// Customizable presentation options controlling what the rendered SVG cards show.
 /// Note: The underlying JSONL device ledger always preserves all 5 sources so nothing is lost when toggling options.
 public struct GitHubCardRenderOptions: Codable, Equatable, Sendable {
@@ -225,6 +238,7 @@ public struct GitHubCardRenderOptions: Codable, Equatable, Sendable {
     public var accentTheme: GitHubCardAccentTheme
     public var dailyChartStyle: GitHubCardDailyChartStyle
     public var language: GitHubCardLanguage
+    public var currencyOverride: DisplayCurrency?
 
     public init(
         visibleSources: [GitHubCardSource] = GitHubCardSource.allCases,
@@ -235,7 +249,8 @@ public struct GitHubCardRenderOptions: Codable, Equatable, Sendable {
         showAPIValue: Bool = true,
         accentTheme: GitHubCardAccentTheme = .ocean,
         dailyChartStyle: GitHubCardDailyChartStyle = .bars,
-        language: GitHubCardLanguage = .zhHans
+        language: GitHubCardLanguage = .zhHans,
+        currencyOverride: DisplayCurrency? = nil
     ) {
         self.visibleSources = visibleSources
         self.availableThirdPartyAgents = availableThirdPartyAgents
@@ -246,6 +261,7 @@ public struct GitHubCardRenderOptions: Codable, Equatable, Sendable {
         self.accentTheme = accentTheme
         self.dailyChartStyle = dailyChartStyle
         self.language = language
+        self.currencyOverride = currencyOverride
     }
 
     public static func clampWindowDays(_ days: Int) -> Int {
@@ -443,6 +459,7 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
     public var accentTheme: GitHubCardAccentTheme
     public var dailyChartStyle: GitHubCardDailyChartStyle
     public var cardLanguage: GitHubCardLanguage
+    public var cardCurrencyChoice: GitHubCardCurrencyChoice
 
     public init(
         enabled: Bool = false,
@@ -459,7 +476,8 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
         showAPIValue: Bool = true,
         accentTheme: GitHubCardAccentTheme = .ocean,
         dailyChartStyle: GitHubCardDailyChartStyle = .bars,
-        cardLanguage: GitHubCardLanguage = .zhHans
+        cardLanguage: GitHubCardLanguage = .zhHans,
+        cardCurrencyChoice: GitHubCardCurrencyChoice = .followApp
     ) {
         self.enabled = enabled
         self.repository = repository
@@ -476,11 +494,12 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
         self.accentTheme = accentTheme
         self.dailyChartStyle = dailyChartStyle
         self.cardLanguage = cardLanguage
+        self.cardCurrencyChoice = cardCurrencyChoice
     }
 
     enum CodingKeys: String, CodingKey {
         case enabled, repository, deviceName, autoPublishDaily, autoPublishIntervalMinutes, lastPublishedDay, lastPublishedAt
-        case visibleSources, hiddenThirdPartySourceIDs, hideZeroSources, windowDays, showAPIValue, accentTheme, dailyChartStyle, cardLanguage
+        case visibleSources, hiddenThirdPartySourceIDs, hideZeroSources, windowDays, showAPIValue, accentTheme, dailyChartStyle, cardLanguage, cardCurrencyChoice
     }
 
     public init(from decoder: Decoder) throws {
@@ -504,14 +523,25 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
         self.accentTheme = try c.decodeIfPresent(GitHubCardAccentTheme.self, forKey: .accentTheme) ?? .ocean
         self.dailyChartStyle = try c.decodeIfPresent(GitHubCardDailyChartStyle.self, forKey: .dailyChartStyle) ?? .bars
         self.cardLanguage = try c.decodeIfPresent(GitHubCardLanguage.self, forKey: .cardLanguage) ?? .zhHans
+        self.cardCurrencyChoice = try c.decodeIfPresent(GitHubCardCurrencyChoice.self, forKey: .cardCurrencyChoice) ?? .followApp
     }
 
     public var renderOptions: GitHubCardRenderOptions {
         renderOptions(availableThirdPartyAgents: [])
     }
 
-    public func renderOptions(availableThirdPartyAgents: [GitHubCardThirdPartyAgent]) -> GitHubCardRenderOptions {
-        GitHubCardRenderOptions(
+    public func renderOptions(
+        availableThirdPartyAgents: [GitHubCardThirdPartyAgent],
+        settings: AppSettings? = nil
+    ) -> GitHubCardRenderOptions {
+        let overrideCurrency: DisplayCurrency?
+        switch cardCurrencyChoice {
+        case .followApp:
+            overrideCurrency = settings?.effectiveDisplayCurrency
+        case .fixed(let currency):
+            overrideCurrency = currency
+        }
+        return GitHubCardRenderOptions(
             visibleSources: visibleSources,
             availableThirdPartyAgents: availableThirdPartyAgents,
             hiddenThirdPartySourceIDs: hiddenThirdPartySourceIDs,
@@ -520,7 +550,8 @@ public struct GitHubCardConfig: Codable, Equatable, Sendable {
             showAPIValue: showAPIValue,
             accentTheme: accentTheme,
             dailyChartStyle: dailyChartStyle,
-            language: cardLanguage
+            language: cardLanguage,
+            currencyOverride: overrideCurrency
         )
     }
 
@@ -630,6 +661,7 @@ public struct GitHubCardSummary: Equatable, Sendable {
     public var todayTokens: Int64
     public var equivalentAPIValue: Double?
     public var displayCurrency: Currency
+    public var resolvedDisplayCurrency: DisplayCurrency
     public var perSourceTotals: [GitHubCardSourceTotal]
     public var customSourceTotals: [GitHubCardCustomSourceTotal]
     public var dailySeries: [GitHubCardDailyPoint]
@@ -650,6 +682,7 @@ public struct GitHubCardSummary: Equatable, Sendable {
         todayTokens: Int64,
         equivalentAPIValue: Double?,
         displayCurrency: Currency,
+        resolvedDisplayCurrency: DisplayCurrency? = nil,
         perSourceTotals: [GitHubCardSourceTotal],
         customSourceTotals: [GitHubCardCustomSourceTotal] = [],
         dailySeries: [GitHubCardDailyPoint],
@@ -667,6 +700,7 @@ public struct GitHubCardSummary: Equatable, Sendable {
         self.todayTokens = max(0, todayTokens)
         self.equivalentAPIValue = equivalentAPIValue
         self.displayCurrency = displayCurrency
+        self.resolvedDisplayCurrency = resolvedDisplayCurrency ?? DisplayCurrency(currency: displayCurrency)
         self.perSourceTotals = perSourceTotals
         self.customSourceTotals = customSourceTotals
         self.dailySeries = dailySeries

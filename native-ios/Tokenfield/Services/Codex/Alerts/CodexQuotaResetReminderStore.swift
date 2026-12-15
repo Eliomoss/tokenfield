@@ -24,6 +24,9 @@ final class CodexQuotaResetReminderStore {
 
     private static let preferenceKey = "codex.quota-reset-reminders.v1"
     private static let prefix = CodexQuotaNotificationRequest.resetPrefix
+    static let recoveryIdentifier = CodexQuotaNotificationRequest.resetPrefix + "recovery.v3"
+    /// Clock-skew grace added to the scheduled recovery reminder so it never fires slightly before unlock.
+    static let defaultRecoveryGraceSeconds: TimeInterval = 45
 
     private(set) var permission = CodexQuotaNotificationPermission.notDetermined {
         didSet { if oldValue != permission { onCoverageChange?() } }
@@ -36,6 +39,7 @@ final class CodexQuotaResetReminderStore {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let transport: any CodexQuotaResetNotificationTransport
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let recoveryGraceSeconds: TimeInterval
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var workFinished = true
@@ -50,10 +54,12 @@ final class CodexQuotaResetReminderStore {
     }
 
     init(defaults: UserDefaults = .standard, transport: any CodexQuotaResetNotificationTransport,
-         now: @escaping () -> Date = { Date() }) {
+         now: @escaping () -> Date = { Date() },
+         recoveryGraceSeconds: TimeInterval = CodexQuotaResetReminderStore.defaultRecoveryGraceSeconds) {
         self.defaults = defaults
         self.transport = transport
         self.now = now
+        self.recoveryGraceSeconds = max(0, recoveryGraceSeconds)
         preferences = defaults.data(forKey: Self.preferenceKey)
             .flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences()
     }
@@ -176,8 +182,8 @@ final class CodexQuotaResetReminderStore {
         var pending = await transport.pendingResetReminders()
         guard !Task.isCancelled else { return }
         let current = now()
-        if preferences.schedulePolicy != 2 {
-            preferences.schedulePolicy = 2
+        if preferences.schedulePolicy != 3 {
+            preferences.schedulePolicy = 3
             preferences.confirmedSchedule = nil
             preferences.newestReport = nil
             savePreferences()
@@ -189,22 +195,31 @@ final class CodexQuotaResetReminderStore {
         guard isConnected, context.sourceID == preferences.sourceID else { return }
         let quota = CodexWorkspaceQuota(report: context.quota, accountUsage: context.accountUsage, now: current)
         let readings = quota.usabilityReadings(at: current)
+        let decision = QuotaUsabilityResolver.resolve(readings, at: current)
         let lastReport = [quota.fiveHour?.observedAt, quota.weekly?.observedAt].compactMap { $0 }.max()
-        if let lastReport, current.timeIntervalSince(lastReport) <= 300,
-           preferences.reportAfter.map({ lastReport > $0 }) ?? true,
-           preferences.newestReport.map({ lastReport >= $0 }) ?? true {
-            let fresh = Self.requests(for: readings, now: current)
+
+        let passesSourceGates = lastReport.map { reportTime in
+            (preferences.reportAfter.map({ reportTime > $0 }) ?? true)
+                && (preferences.newestReport.map({ reportTime >= $0 }) ?? true)
+        } ?? false
+        let isFreshReport = lastReport.map { current.timeIntervalSince($0) <= 300 } ?? false
+
+        // Exhausted evidence (`remaining == 0` with future reset) remains valid even if Codex stops logging >300s,
+        // so we ALWAYS reconcile blocked states immediately and cancel any stale reminder.
+        // Usable evidence still requires a fresh (<= 300s) report so stale data never cancels a real recovery wait.
+        if let lastReport, passesSourceGates, (decision.isBlocked || (decision.isTrulyUsable && isFreshReport)) {
+            let fresh = Self.requests(for: decision, graceSeconds: recoveryGraceSeconds)
             if preferences.newestReport != lastReport || preferences.confirmedSchedule != fresh {
                 preferences.newestReport = lastReport
                 preferences.confirmedSchedule = fresh
                 savePreferences()
             }
         }
-        // macOS can drop pending requests during replacement. Replay a confirmed future date
+        // macOS can drop pending requests during replacement. Replay a confirmed future recovery date
         // for the same source while waiting for the next fresh quota report.
         guard let confirmed = preferences.confirmedSchedule else { return }
         let requests = confirmed.filter { request in
-            request.identifier.hasPrefix(Self.prefix) &&
+            request.identifier == Self.recoveryIdentifier &&
                 request.deliveryDate.map { $0 > current } == true
         }
         let wanted = Set(requests.map(\.identifier))
@@ -231,27 +246,18 @@ final class CodexQuotaResetReminderStore {
         scheduledDates = pending.values.filter { $0 > now() }.sorted()
     }
 
-    private static func requests(for readings: QuotaUsabilityResolver.Readings, now: Date) -> [CodexQuotaNotificationRequest] {
-        let decision = QuotaUsabilityResolver.resolve(readings, at: now)
-        func rounded(_ date: Date) -> Date {
-            Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.up))
-        }
-        if let recovery = decision.recovery {
-            let date = rounded(recovery.at)
-            let id = "\(prefix)\(Int64(date.timeIntervalSince1970)).usable.\(recovery.window.rawValue)"
-            return [.init(identifier: id, title: "Codex 额度预计恢复可用",
-                          body: "受限窗口均已到预计重置时间。打开额度终端查看实时剩余额度。", deliveryDate: date)]
-        }
-
-        let grouped = Dictionary(grouping: decision.resets, by: { rounded($0.at) })
-        return grouped.keys.sorted().map { date in
-            let labels = grouped[date, default: []].map { $0.window == .fiveHour ? "主要" : "第二" }
-            let windows = labels.count == 2 ? "两个额度窗口" : "\(labels[0])额度窗口"
-            let id = "\(prefix)\(Int64(date.timeIntervalSince1970)).\(labels.joined(separator: "-"))"
-            return .init(identifier: id, title: "Codex \(windows)预计重置",
-                         body: "最近上报的预计重置时间已到。实际可用额度以 Codex 的新上报为准。",
-                         deliveryDate: date)
-        }
+    private static func requests(for decision: QuotaUsabilityResolver.Resolution, graceSeconds: TimeInterval) -> [CodexQuotaNotificationRequest] {
+        // Strict contract: ONLY schedule a single recovery notification when at least one window is actually exhausted
+        // and ALL exhausted windows have a known future reset milestone. Never schedule routine 5h/7d reset noise.
+        guard decision.isBlocked, let recovery = decision.recovery else { return [] }
+        let target = recovery.at.addingTimeInterval(graceSeconds)
+        let date = Date(timeIntervalSince1970: target.timeIntervalSince1970.rounded(.up))
+        return [.init(
+            identifier: Self.recoveryIdentifier,
+            title: "Codex 额度预计恢复可用",
+            body: "所有受限额度窗口均已到达预计重置时间，现可继续使用。打开额度终端查看实时剩余额度。",
+            deliveryDate: date
+        )]
     }
 
     private func savePreferences() {

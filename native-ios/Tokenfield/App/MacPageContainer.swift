@@ -46,6 +46,7 @@ struct MacPageEnvironmentBundle {
     let geminiCLIMonitor: GeminiCLIMonitorStore
     let cursorMonitor: CursorMonitorStore
     let agentBridge: AgentBridgeMonitorStore
+    let thirdPartyPricing: ThirdPartyAgentPricingStore
     let telemetryHub: TelemetryHub
     let quotaAlerts: CodexQuotaAlertStore
     let quotaResetReminders: CodexQuotaResetReminderStore
@@ -94,6 +95,7 @@ private struct IsolatedPageRoot<Content: View>: View {
         .environment(env.geminiCLIMonitor)
         .environment(env.cursorMonitor)
         .environment(env.agentBridge)
+        .environment(env.thirdPartyPricing)
         .environment(env.telemetryHub)
         .environment(env.quotaAlerts)
         .environment(env.quotaResetReminders)

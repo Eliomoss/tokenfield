@@ -64,9 +64,7 @@ struct AboutView: View {
                 }
             }
             Section("官网与联系") {
-                Link("Tokenfield 官网 · GitHub Pages", destination: URL(string: "https://lysandrazyq.github.io/tokenfield/")!)
-                Link("GitHub 开源仓库 · Lysandrazyq/tokenfield", destination: URL(string: "https://github.com/Lysandrazyq/tokenfield")!)
-                Link("X · @Lysandra_zyq", destination: URL(string: "https://x.com/Lysandra_zyq")!)
+                Link("GitHub · github.com/Lysandrazyq/tokenfield", destination: URL(string: "https://github.com/Lysandrazyq/tokenfield")!)
             }
         }
         .nativeGroupedForm()
@@ -122,7 +120,7 @@ struct PrivacyView: View {
                 Text("账号、金额、日期和用量保存在你的设备上。应用不收集这些记录，也没有开发者自建服务器。")
             }
             Section("自动汇率") {
-                Text("自动模式向 Frankfurter 请求 ECB 的美元兑人民币参考汇率，不发送账号、金额、用量或 Codex 数据。可在设置中切换为手动；断网时继续使用上次汇率。")
+                Text("自动模式向 Frankfurter 请求 ECB 的公开参考汇率，不发送账号、金额、用量或 Codex 数据。可在设置中切换为手动或自定义币种；断网时继续使用上次汇率。")
             }
             Section("本机备份与恢复") {
                 Text("自动备份默认开启，仅保存在当前设备的应用数据目录。最多保留 20 份、30 天、100 MB，可在备份中心关闭自动备份或导出重要副本。")

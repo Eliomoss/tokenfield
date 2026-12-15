@@ -18,16 +18,44 @@ struct SettingsView: View {
     @Environment(CodexMenuBarPreferences.self) private var menuBarPreferences
     @Environment(AgentVisibilityPreferences.self) private var agentVisibility
     @Environment(AgentBridgeMonitorStore.self) private var agentBridge
+    @Environment(ThirdPartyAgentPricingStore.self) private var thirdPartyPricing
     @Environment(GitHubCardPublisherStore.self) private var githubCard
     @State private var selectingSyncFolder = false
     @State private var candidateSyncFolder: URL?
     @State private var confirmingSyncFolder = false
     @State private var syncPickerIssue: String?
     @State private var showingQuotaAlerts = false
+    @State private var showingCustomCurrencySheet = false
     @State private var editingAgentSource: DevTaskSource?
     @State private var editingAgentDisplayName = ""
     @State private var editingAgentShortTag = ""
+    @State private var editingPricingAgent: DiscoveredThirdPartyAgent?
     @State private var launchAndDock = MacLaunchAndDockManager.shared
+
+    private enum DisplayCurrencyTab: Hashable {
+        case cny, usd, custom
+    }
+
+    private var selectedDisplayCurrencyTab: DisplayCurrencyTab {
+        if store.settings.useCustomDisplayCurrency {
+            return .custom
+        }
+        return store.settings.displayCurrency == .usd ? .usd : .cny
+    }
+
+    private var exchangeRateCaption: String {
+        let base = "1 USD ≈ ¥\(store.settings.usdRate.formatted(.number.precision(.fractionLength(2))))"
+        guard store.settings.useCustomDisplayCurrency,
+              let custom = store.settings.customDisplayCurrency,
+              !custom.isPrimaryBuiltIn else {
+            return base
+        }
+        if let rate = Finance.ratePerUSD(for: custom.code, settings: store.settings) {
+            let formatted = rate.formatted(.number.precision(.fractionLength(custom.zeroFractionDigits ? 0...2 : 2...4)))
+            return "\(base) · 1 USD ≈ \(custom.resolvedSymbol)\(formatted)"
+        }
+        return "\(base) · \(custom.code) 需手填汇率（当前回退 USD）"
+    }
     #endif
     @AppStorage("appearance") private var appearance = "system"
     @AppStorage(AppLocalization.storageKey) private var appLanguage = "system"
@@ -129,6 +157,25 @@ struct SettingsView: View {
         .sheet(isPresented: $showingQuotaAlerts) {
             CodexQuotaAlertSettingsView()
         }
+        .sheet(isPresented: $showingCustomCurrencySheet) {
+            CustomDisplayCurrencySheet(
+                initialCurrency: store.settings.customDisplayCurrency ?? DisplayCurrency(code: "EUR", symbol: "€"),
+                settings: store.settings
+            ) { chosen, manualRate in
+                _ = store.setCustomDisplayCurrency(chosen, manualRatePerUSD: manualRate)
+                editing.receive(store.settings)
+                if manualRate == nil && chosen.isFrankfurterSupported && !Finance.hasRate(for: chosen.code, settings: store.settings) {
+                    Task { await exchangeRates.refreshAllRatesIfNeeded(force: true, apply: store.applyExchangeRateTable) }
+                }
+            }
+        }
+        .sheet(item: $editingPricingAgent) { agent in
+            ThirdPartyAgentPricingSheet(
+                agentID: agent.id,
+                agentDisplayName: agentVisibility.displayName(for: agent.source),
+                liveReport: agentBridge.report(for: agent.id)
+            )
+        }
         .sheet(isPresented: Binding(
             get: { editingAgentSource != nil },
             set: { if !$0 { editingAgentSource = nil } }
@@ -191,8 +238,16 @@ struct SettingsView: View {
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Spacer()
+                    if selectedDisplayCurrencyTab == .custom {
+                        Button("更改币种…") {
+                            showingCustomCurrencySheet = true
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(BrandPalette.accent)
+                    }
                     Button {
-                        Task { await exchangeRates.refreshMultiCurrencyIfNeeded(force: true, apply: store.applyExchangeRates) }
+                        Task { await exchangeRates.refreshAllRatesIfNeeded(force: true, apply: store.applyExchangeRateTable) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.caption.weight(.semibold))
@@ -200,24 +255,50 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                     .disabled(exchangeRates.isRefreshing)
-                    .help("更新人民币 / 美元 / 日元参考汇率")
+                    .help("通过 Frankfurter (ECB) 更新参考汇率")
                 }
                 CohesiveSegmentedBar(
-                    items: Currency.allCases.map { .init($0, title: $0.shortLabel) },
+                    items: [
+                        .init(DisplayCurrencyTab.cny, title: "人民币 ¥"),
+                        .init(DisplayCurrencyTab.usd, title: "美元 $"),
+                        .init(
+                            DisplayCurrencyTab.custom,
+                            title: store.settings.useCustomDisplayCurrency
+                                ? (store.settings.customDisplayCurrency.map { "自定义 · \($0.code)" } ?? "自定义")
+                                : "自定义"
+                        )
+                    ],
                     selection: Binding(
-                        get: { store.settings.displayCurrency },
-                        set: { currency in
-                            _ = store.setDisplayCurrency(currency)
-                            editing.receive(store.settings)
+                        get: { selectedDisplayCurrencyTab },
+                        set: { tab in
+                            switch tab {
+                            case .cny:
+                                _ = store.setDisplayCurrency(.cny)
+                                editing.receive(store.settings)
+                            case .usd:
+                                _ = store.setDisplayCurrency(.usd)
+                                editing.receive(store.settings)
+                            case .custom:
+                                if let existing = store.settings.customDisplayCurrency, !existing.isPrimaryBuiltIn {
+                                    _ = store.setCustomDisplayCurrency(existing)
+                                    editing.receive(store.settings)
+                                }
+                                showingCustomCurrencySheet = true
+                            }
                         }
                     ),
                     expandsHorizontally: true
                 )
                 .accessibilityLabel("默认显示币种")
                 .accessibilityIdentifier("settings.display-currency")
-                Text("1 USD ≈ ¥\(store.settings.usdRate.formatted(.number.precision(.fractionLength(2)))) · 100 JPY ≈ ¥\((store.settings.jpyRate * 100).formatted(.number.precision(.fractionLength(2))))")
+                Text(exchangeRateCaption)
                     .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(
+                        store.settings.useCustomDisplayCurrency
+                            && store.settings.customDisplayCurrency.map({ !Finance.hasRate(for: $0.code, settings: store.settings) }) == true
+                            ? Color.orange
+                            : Color.secondary
+                    )
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -464,14 +545,33 @@ struct SettingsView: View {
         let liveReport = agentBridge.report(for: agent.id)
         let now = Date()
         let activeCount = liveReport?.activeSessions(at: now).count ?? 0
-        let subtitle: String = {
+        let todayUsage = liveReport?.usage(for: now)
+        let resolvedTodayCost: ResolvedAgentDayCost? = {
+            guard let liveReport, let todayUsage else { return nil }
+            return thirdPartyPricing.resolveDayCost(
+                usage: todayUsage,
+                report: liveReport,
+                catalog: store.catalog,
+                settings: store.settings
+            )
+        }()
+        let pricingLabel = thirdPartyPricing.pricingSummaryLabel(
+            for: agent.id,
+            report: liveReport,
+            catalog: store.catalog
+        )
+        let secondaryDetail: String = {
+            var parts: [String] = []
             if activeCount > 0 {
-                return "正在运行（\(activeCount) 项任务）· 实时监测、菜单栏与 GitHub 卡片"
+                parts.append("运行中 \(activeCount) 项")
             }
-            if let today = liveReport?.usage(for: now) {
-                return "今日 \(AgentBridgeUsageLabels.dailyValue(today)) · 实时监测、菜单栏与 GitHub 卡片"
+            if let todayUsage {
+                parts.append(AgentBridgeUsageLabels.compactTokensAndRequests(todayUsage))
+            } else {
+                parts.append("今日暂无用量")
             }
-            return "已接入 · 实时监测、菜单栏胶囊与 GitHub 卡片"
+            parts.append(pricingLabel)
+            return parts.joined(separator: " · ")
         }()
 
         return HStack(spacing: 10) {
@@ -483,7 +583,7 @@ struct SettingsView: View {
                     (enabled ? BrandPalette.accent : Color.secondary).opacity(0.11),
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                 )
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(agentVisibility.displayName(for: agent.source))
                         .font(.subheadline.weight(.medium))
@@ -494,21 +594,52 @@ struct SettingsView: View {
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(Color.primary.opacity(0.06), in: Capsule())
-                    Text("已接入")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(BrandPalette.accent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(BrandPalette.accent.opacity(0.12), in: Capsule())
+                        .fixedSize()
                 }
-                Text(subtitle)
-                    .font(.caption2)
+                if let resolvedTodayCost {
+                    HStack(spacing: 6) {
+                        Text("今日花费 \(AgentBridgeUsageLabels.formattedCost(resolvedTodayCost, settings: store.settings))")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(BrandPalette.accent)
+                            .fixedSize()
+                        if activeCount > 0 {
+                            Text("· 运行中 \(activeCount)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else if todayUsage != nil {
+                    Button {
+                        editingPricingAgent = agent
+                    } label: {
+                        Text("今日花费未定价 · 点此设置模型价格")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text(secondaryDetail)
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .layoutPriority(1)
             Spacer(minLength: 8)
+            Button {
+                editingPricingAgent = agent
+            } label: {
+                Image(systemName: "tag")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("设置模型价格（内置常用 / 手动修改 / AI 自动写入）")
+            .accessibilityIdentifier("settings.third-party-agent.pricing.\(agent.id)")
+
             Menu {
+                Button("设置模型价格…") {
+                    editingPricingAgent = agent
+                }
                 Button("修改名称与简称…") {
                     beginEditingAgentLabels(for: agent.source)
                 }
@@ -1071,15 +1202,14 @@ struct SettingsView: View {
                 }
                 if billingPlanningEnabled {
                     Picker("统一显示币种", selection: Binding(
-                        get: { store.settings.displayCurrency },
+                        get: { store.settings.effectiveDisplayCurrency.code == "USD" ? Currency.usd : Currency.cny },
                         set: { currency in
                             _ = store.setDisplayCurrency(currency)
                             editing.receive(store.settings)
                         }
                     )) {
-                        ForEach(Currency.allCases, id: \.self) { currency in
-                            Text(currency.shortLabel).tag(currency)
-                        }
+                        Text(Currency.cny.shortLabel).tag(Currency.cny)
+                        Text(Currency.usd.shortLabel).tag(Currency.usd)
                     }
                     .accessibilityIdentifier("settings.display-currency")
                 }
@@ -1187,8 +1317,12 @@ struct SettingsView: View {
         if exchangeRates.isAutomatic {
             value.usdRate = store.settings.usdRate
             value.jpyRate = store.settings.jpyRate
+            value.exchangeRatesPerUSD = store.settings.exchangeRatesPerUSD
         }
         value.displayCurrency = store.settings.displayCurrency
+        value.useCustomDisplayCurrency = store.settings.useCustomDisplayCurrency
+        value.customDisplayCurrency = store.settings.customDisplayCurrency
+        value.customCurrencyRatesPerUSD = store.settings.customCurrencyRatesPerUSD
         guard value.usdRate.isFinite, value.usdRate > 0, value.remindHours.isFinite, value.remindHours >= 0 else {
             store.errorMessage = "提前提醒小时数不能为负数。"; return
         }

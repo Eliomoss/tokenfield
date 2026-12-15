@@ -3,22 +3,34 @@ import TokenfieldCore
 
 enum NativeFormat {
     static func money(_ amount: Double, currency: Currency = .cny) -> String {
+        money(amount, displayCurrency: DisplayCurrency(currency: currency))
+    }
+
+    static func money(_ amount: Double, displayCurrency: DisplayCurrency) -> String {
         guard amount.isFinite else { return "超出显示范围" }
         if amount.isFinite, amount >= 1e15 {
-            return currency.symbol + amount.formatted(.number.notation(.scientific).precision(.significantDigits(1...6)).locale(Locale(identifier: "zh_CN")))
+            return displayCurrency.resolvedSymbol + amount.formatted(.number.notation(.scientific).precision(.significantDigits(1...6)).locale(Locale(identifier: "zh_CN")))
         }
-        let maxFraction = currency == .jpy ? 0 : 2
-        return currency.symbol + amount.formatted(.number.precision(.fractionLength(0...maxFraction)).locale(Locale(identifier: "zh_CN")))
+        let maxFraction = displayCurrency.zeroFractionDigits ? 0 : 2
+        return displayCurrency.resolvedSymbol + amount.formatted(.number.precision(.fractionLength(0...maxFraction)).locale(Locale(identifier: "zh_CN")))
     }
 
     static func displayMoney(cny amount: Double, settings: AppSettings) -> String {
-        let converted = Finance.fromCNY(amount, to: settings.displayCurrency, settings: settings)
-        return money(converted, currency: settings.displayCurrency)
+        let converted = Finance.convertFromCNY(amount, to: settings.effectiveDisplayCurrency, settings: settings)
+        let text = money(converted.amount, displayCurrency: converted.currency)
+        return converted.isFallbackUSD ? "\(text) (USD)" : text
+    }
+
+    static func displayMoney(usd amount: Double, settings: AppSettings) -> String {
+        let converted = Finance.convertFromUSD(amount, to: settings.effectiveDisplayCurrency, settings: settings)
+        let text = money(converted.amount, displayCurrency: converted.currency)
+        return converted.isFallbackUSD ? "\(text) (USD)" : text
     }
 
     static func convertedMoney(_ amount: Double, currency: Currency, settings: AppSettings) -> String {
-        let converted = Finance.convert(amount, from: currency, to: settings.displayCurrency, settings: settings)
-        return money(converted, currency: settings.displayCurrency)
+        let converted = Finance.convertToDisplay(amount, from: currency, to: settings.effectiveDisplayCurrency, settings: settings)
+        let text = money(converted.amount, displayCurrency: converted.currency)
+        return converted.isFallbackUSD ? "\(text) (USD)" : text
     }
 
     static func progressValue(numerator: Double, denominator: Double) -> Double? {

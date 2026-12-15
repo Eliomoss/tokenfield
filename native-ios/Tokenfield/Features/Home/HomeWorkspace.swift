@@ -11,6 +11,7 @@ struct HomeWorkspace: View {
     @Environment(GeminiCLIMonitorStore.self) private var geminiCLI
     @Environment(CursorMonitorStore.self) private var cursorMonitor
     @Environment(AgentVisibilityPreferences.self) private var agentVisibility
+    @Environment(ThirdPartyAgentPricingStore.self) private var thirdPartyPricing
     @Environment(TelemetryHub.self) private var telemetryHub
     @Environment(CodexQuotaHistoryStore.self) private var history
     #endif
@@ -123,12 +124,32 @@ struct HomeWorkspace: View {
             (report.providesSessionStatus ? .quiet : .unknown)
         let windows = report.quotaWindows
         let quota = windows.first { $0.isCurrent(at: now) } ?? windows.first
-        let usage = report.usage(for: now).map {
-            OverviewMetricSlot(label: "今日用量", value: AgentBridgeUsageLabels.dailyValue($0), detail: nil, warning: false)
+        let usage: OverviewMetricSlot? = report.usage(for: now).map { today in
+            let compactDetail = AgentBridgeUsageLabels.compactTokensAndRequests(today)
+            if let resolved = thirdPartyPricing.resolveDayCost(
+                usage: today,
+                report: report,
+                catalog: store.catalog,
+                settings: store.settings
+            ) {
+                let modelNote = resolved.modelLabel.map { "\($0) · \(compactDetail)" } ?? compactDetail
+                return OverviewMetricSlot(
+                    label: "今日花费",
+                    value: AgentBridgeUsageLabels.formattedCost(resolved, settings: store.settings),
+                    detail: modelNote,
+                    warning: false
+                )
+            }
+            return OverviewMetricSlot(
+                label: "今日花费",
+                value: "—",
+                detail: "未设单价 · \(compactDetail)",
+                warning: false
+            )
         }
         let ratio = quota.flatMap { $0.isCurrent(at: now) ? $0.remainingRatio : nil }
         let secondQuota = windows.first { $0.id != quota?.id }
-        let unavailable = OverviewMetricSlot(label: "今日用量", value: "—", detail: "本机暂无今日用量", warning: false)
+        let unavailable = OverviewMetricSlot(label: "今日花费", value: "—", detail: "本机暂无今日用量", warning: false)
         let historyStatus = now.timeIntervalSince(report.updatedAt) <= 300 ? "最近活跃" : "已读取本机记录"
 
         return OverviewAgentCardModel(

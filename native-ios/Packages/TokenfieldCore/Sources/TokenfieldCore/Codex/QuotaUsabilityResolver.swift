@@ -77,7 +77,10 @@ public enum QuotaUsabilityResolver {
 
         let candidates = exhausted.compactMap { reset($0, recovery: true) }
         // A missing reset never removes the exhausted window from the decision. Weekly wins a tie.
-        let milestone = complete && candidates.count == exhausted.count
+        // If weekly is exhausted with a valid future reset and 5h has already rolled past its window (nil),
+        // weekly still gates true usability and establishes the recovery milestone.
+        let weeklyOnlyBlockedWithETA = exhausted == [.weekly] && candidates.count == 1
+        let milestone = (complete || weeklyOnlyBlockedWithETA) && candidates.count == exhausted.count
             ? candidates.max { lhs, rhs in
                 lhs.at == rhs.at ? lhs.window == .fiveHour && rhs.window == .weekly : lhs.at < rhs.at
             }

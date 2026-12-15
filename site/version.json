@@ -1,12 +1,13 @@
 {
-  "version": "1.1.2beta2",
-  "build": 12,
-  "releasedAt": "2026-12-13",
-  "downloadURL": "https://github.com/Lysandrazyq/tokenfield/releases/latest/download/Tokenfield-1.1.2beta2-macOS-arm64.dmg",
-  "sha256": "b3bbe5629e75a6f9b1e781f058bf3e8ed2461c58515a921a27a79789ad5de40c",
+  "version": "1.1.2beta3",
+  "build": 13,
+  "releasedAt": "2026-12-15",
+  "downloadURL": "https://github.com/Lysandrazyq/tokenfield/releases/latest/download/Tokenfield-1.1.2beta3-macOS-arm64.dmg",
+  "sha256": "d5c6b6892293237ce03770709c5704a5d0d3e35041cab2908cbc4a8a926537f5",
   "notes": [
-    "修复 Codex 5h/7d 额度环与菜单栏弹窗过早变灰：统一改按 resetsAt 判断窗口活跃状态，不再在任务结束满 5 分钟后误灰为「上次 XX%」",
-    "提升 CodexLogReader 单行上限至 1 MB（防止长回执行被截断），并将当天本地/UTC sessions/YYYY/MM/DD 子目录纳入 kqueue 监听",
-    "完整包含 v1.1.2beta1 全部升级：AppKit 单页隔离容器与 120Hz 原生 Liquid Glass、第三方 Agent 一等支持与自定义简称、Antigravity 双配额池与双窗口真实可用性提醒"
+    "Codex 额度恢复提醒改为「真正可用才通知」：周额度耗尽期间彻底屏蔽 5 小时误报，仅当所有受限窗口恢复可用时提醒",
+    "GitHub 主页卡片支持纯后台定时自动发布：仅驻留菜单栏或睡眠唤醒后无需打开主界面即可按间隔自动同步",
+    "第三方 Agent 优先展示「今日花费」并内置常见模型价目表（支持手动改价或一键让 AI 写入价格），同时修复 DeepSeek Harness 重开后消失",
+    "支持自定义默认显示币种（人民币 ¥ / 美元 $ / 自定义，继续通过 Frankfurter 刷新汇率）与 GitHub 卡片独立币种选择"
   ]
 }

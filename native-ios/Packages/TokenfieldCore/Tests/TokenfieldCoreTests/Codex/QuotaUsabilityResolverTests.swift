@@ -54,6 +54,14 @@ final class QuotaUsabilityResolverTests: XCTestCase {
         XCTAssertNil(positive.recovery)
     }
 
+    func testWeeklyExhaustedWithMissingFiveHourStillEstablishesWeeklyRecovery() {
+        let blocked = QuotaUsabilityResolver.resolve(.init(fiveHour: nil, weekly: reading(0, 86_400)), at: now)
+        XCTAssertTrue(blocked.isBlocked)
+        XCTAssertFalse(blocked.isTrulyUsable)
+        XCTAssertEqual(blocked.recovery?.window, .weekly)
+        XCTAssertEqual(blocked.recovery?.at, now.addingTimeInterval(86_400))
+    }
+
     func testSharedResetPlanPreservesBlockingWindowWithoutETAAndDistinguishesRoutineReset() {
         let five = SharedUsageSummary.Codex(remaining: 60, resetsAt: now.addingTimeInterval(1_800), observedAt: now)
         let week = SharedUsageSummary.Codex(remaining: 0, resetsAt: nil, observedAt: now)

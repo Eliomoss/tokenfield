@@ -126,7 +126,17 @@ final class AgentBridgeMonitorStore {
                     snapshot.report?.activeSessions(at: now).isEmpty == false
                 }
             )
-            return (kind, LocalMonitor(config: config, defaults: defaults, discovery: { nil }))
+            return (kind, LocalMonitor(config: config, defaults: defaults, discovery: {
+                guard let home = CodexMonitorStore.userHomeDirectory() else { return nil }
+                let candidate = home.appendingPathComponent(kind.defaultDirectory, isDirectory: true)
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir),
+                      isDir.boolValue,
+                      FileManager.default.isReadableFile(atPath: candidate.path) else {
+                    return nil
+                }
+                return candidate
+            }))
         })
         self.monitors = localMonitors
 
@@ -206,9 +216,16 @@ final class AgentBridgeMonitorStore {
             monitor.setForeground(active)
         }
         bridgeMonitor.setForeground(active)
-        if active, bridgeMonitor.directory == nil, !bridgeMonitor.isExplicitlyDisconnected {
-            Task { [weak self] in
-                await self?.bridgeMonitor.connectAutomatically()
+        if active {
+            if bridgeMonitor.directory == nil, !bridgeMonitor.isExplicitlyDisconnected {
+                Task { [weak self] in
+                    await self?.bridgeMonitor.connectAutomatically()
+                }
+            }
+            for monitor in monitors.values where monitor.directory == nil && !monitor.isExplicitlyDisconnected {
+                Task {
+                    await monitor.connectAutomatically()
+                }
             }
         }
     }
@@ -224,6 +241,9 @@ final class AgentBridgeMonitorStore {
     func refresh() async {
         if bridgeMonitor.directory == nil, !bridgeMonitor.isExplicitlyDisconnected {
             await bridgeMonitor.connectAutomatically()
+        }
+        for monitor in monitors.values where monitor.directory == nil && !monitor.isExplicitlyDisconnected {
+            await monitor.connectAutomatically()
         }
         await withTaskGroup(of: Void.self) { group in
             for monitor in monitors.values { group.addTask { await monitor.refresh() } }

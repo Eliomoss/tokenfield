@@ -69,3 +69,66 @@ public struct MultiCurrencyExchangeRateQuote: Codable, Equatable, Sendable {
         USDExchangeRateQuote(date: date, rate: usdToCNY)
     }
 }
+
+/// Full ECB / Frankfurter USD-based exchange rate table (`/v1/latest?base=USD`).
+public struct ExchangeRateTable: Codable, Equatable, Sendable {
+    public let date: String
+    public let base: String
+    public let rates: [String: Double]
+    public static let source = "ECB · Frankfurter"
+
+    public init(date: String, base: String = "USD", rates: [String: Double]) {
+        self.date = date
+        self.base = base.uppercased()
+        var clean: [String: Double] = ["USD": 1.0]
+        for (key, value) in rates {
+            let code = DisplayCurrency.normalizedCode(key)
+            if !code.isEmpty, value.isFinite, value > 0 {
+                clean[code] = value
+            }
+        }
+        self.rates = clean
+    }
+
+    /// Decodes Frankfurter `/v1/latest?base=USD` response containing all ECB reference currencies.
+    public static func decode(_ data: Data, now: Date) throws -> Self {
+        struct LatestResponse: Decodable {
+            let date: String
+            let base: String
+            let rates: [String: Double]
+        }
+        let response = try JSONDecoder().decode(LatestResponse.self, from: data)
+        guard response.base.uppercased() == "USD",
+              let cny = response.rates["CNY"],
+              cny.isFinite, cny > 0 else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        let table = Self(date: response.date, base: "USD", rates: response.rates)
+        guard table.isValid(at: now) else { throw CocoaError(.coderReadCorrupt) }
+        return table
+    }
+
+    public func isValid(at now: Date) -> Bool {
+        guard base == "USD", let cny = rates["CNY"], cny.isFinite, cny > 0 else { return false }
+        return USDExchangeRateQuote(date: date, rate: cny).isValid(at: now)
+    }
+
+    public var usdToCNY: Double {
+        rates["CNY"] ?? 7.1
+    }
+
+    public var jpyToCNY: Double {
+        if let jpy = rates["JPY"], jpy.isFinite, jpy > 0 {
+            return usdToCNY / jpy
+        }
+        return AppSettings.defaultJPYRate
+    }
+
+    public var usdQuote: USDExchangeRateQuote {
+        USDExchangeRateQuote(date: date, rate: usdToCNY)
+    }
+
+    public var multiQuote: MultiCurrencyExchangeRateQuote {
+        MultiCurrencyExchangeRateQuote(date: date, usdToCNY: usdToCNY, jpyToCNY: jpyToCNY)
+    }
+}

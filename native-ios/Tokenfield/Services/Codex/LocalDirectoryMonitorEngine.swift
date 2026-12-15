@@ -102,10 +102,24 @@ final class LocalDirectoryMonitorEngine<Snapshot: Sendable, Reader: AnyObject & 
             let url = try await resolveBookmark(data)
             guard acceptsResult(ticket: ticket) else { return }
             await connect(to: url, origin: .restored)
+            guard !Task.isCancelled else { return }
+            if directory == nil {
+                let savedIssue = connectionIssue
+                await discoverAndConnect(ticket: generation)
+                guard !Task.isCancelled else { return }
+                if directory == nil {
+                    isConnecting = false
+                    connectionIssue = savedIssue ?? config.staleBookmarkMessage
+                }
+            }
         } catch {
             guard acceptsResult(ticket: ticket) else { return }
-            isConnecting = false
-            connectionIssue = config.staleBookmarkMessage
+            await discoverAndConnect(ticket: generation)
+            guard !Task.isCancelled else { return }
+            if directory == nil {
+                isConnecting = false
+                connectionIssue = config.staleBookmarkMessage
+            }
         }
     }
 
@@ -227,7 +241,11 @@ final class LocalDirectoryMonitorEngine<Snapshot: Sendable, Reader: AnyObject & 
                 return
             }
             if ownsScope { scopedURL?.stopAccessingSecurityScopedResource() }
-            if let bookmark { defaults.set(bookmark, forKey: config.bookmarkKey) }
+            if let bookmark {
+                defaults.set(bookmark, forKey: config.bookmarkKey)
+            } else if origin == .automatic {
+                defaults.removeObject(forKey: config.bookmarkKey)
+            }
             defaults.set(false, forKey: config.automaticDisabledKey)
             reader = candidate
             directory = url

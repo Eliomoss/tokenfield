@@ -419,6 +419,14 @@ struct RootView: View {
 
     private var sidebarBrandHeader: some View {
         HStack(spacing: 10) {
+            #if os(macOS)
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 32, height: 32)
+                .accessibilityHidden(true)
+            #else
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(BrandPalette.control.opacity(0.16))
@@ -427,6 +435,7 @@ struct RootView: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(BrandPalette.accent)
             }
+            #endif
             VStack(alignment: .leading, spacing: 1) {
                 Text("额度终端")
                     .font(.system(size: 14, weight: .bold))
@@ -554,8 +563,8 @@ struct RootView: View {
     }
 
     private func refreshExchangeRate() async {
-        guard billingPlanningEnabled, !ProcessInfo.processInfo.arguments.contains("--ui-testing") else { return }
-        await exchangeRates.refreshMultiCurrencyIfNeeded(apply: store.applyExchangeRates)
+        guard !ProcessInfo.processInfo.arguments.contains("--ui-testing") else { return }
+        await exchangeRates.refreshAllRatesIfNeeded(apply: store.applyExchangeRateTable)
     }
 
     private func finishWelcome(addAccount: Bool) {

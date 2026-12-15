@@ -198,10 +198,60 @@ final class AppStore {
         return updateSettings(value)
     }
 
-    @discardableResult func setDisplayCurrency(_ currency: Currency) -> Bool {
-        guard settings.displayCurrency != currency else { return true }
+    @discardableResult func applyExchangeRateTable(_ table: ExchangeRateTable) -> Bool {
+        guard table.usdToCNY.isFinite, table.usdToCNY > 0,
+              table.jpyToCNY.isFinite, table.jpyToCNY > 0 else { return false }
         var value = settings
-        value.displayCurrency = currency
+        value.usdRate = table.usdToCNY
+        value.jpyRate = table.jpyToCNY
+        value.exchangeRatesPerUSD = table.rates
+        guard value != settings else { return true }
+        return updateSettings(value)
+    }
+
+    @discardableResult func setDisplayCurrency(_ currency: Currency) -> Bool {
+        var value = settings
+        if currency == .jpy {
+            value.useCustomDisplayCurrency = true
+            value.customDisplayCurrency = .jpy
+            value.displayCurrency = .cny
+        } else {
+            value.useCustomDisplayCurrency = false
+            value.displayCurrency = currency
+        }
+        guard value != settings else { return true }
+        return updateSettings(value)
+    }
+
+    @discardableResult func setCustomDisplayCurrency(_ custom: DisplayCurrency, manualRatePerUSD: Double? = nil) -> Bool {
+        var value = settings
+        if custom.code == "CNY" {
+            value.useCustomDisplayCurrency = false
+            value.displayCurrency = .cny
+        } else if custom.code == "USD" {
+            value.useCustomDisplayCurrency = false
+            value.displayCurrency = .usd
+        } else {
+            value.useCustomDisplayCurrency = true
+            value.customDisplayCurrency = custom
+            if let rate = manualRatePerUSD, rate.isFinite, rate > 0 {
+                value.customCurrencyRatesPerUSD[custom.code] = rate
+            }
+        }
+        guard value != settings else { return true }
+        return updateSettings(value)
+    }
+
+    @discardableResult func setManualCurrencyRate(code: String, ratePerUSD: Double?) -> Bool {
+        let normalized = DisplayCurrency.normalizedCode(code)
+        guard !normalized.isEmpty, normalized != "USD" else { return false }
+        var value = settings
+        if let rate = ratePerUSD, rate.isFinite, rate > 0 {
+            value.customCurrencyRatesPerUSD[normalized] = rate
+        } else {
+            value.customCurrencyRatesPerUSD.removeValue(forKey: normalized)
+        }
+        guard value != settings else { return true }
         return updateSettings(value)
     }
 

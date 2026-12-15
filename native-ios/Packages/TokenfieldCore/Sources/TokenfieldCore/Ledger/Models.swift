@@ -108,6 +108,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var usdRate: Double
     public var jpyRate: Double
     public var displayCurrency: Currency
+    public var useCustomDisplayCurrency: Bool
+    public var customDisplayCurrency: DisplayCurrency?
+    /// Latest ECB/Frankfurter reference rates keyed by uppercase ISO code (`1 USD = rate <CODE>`).
+    public var exchangeRatesPerUSD: [String: Double]
+    /// User-entered manual rates keyed by uppercase ISO code (`1 USD = rate <CODE>`), overriding ECB rates.
+    public var customCurrencyRatesPerUSD: [String: Double]
     public var remindHours: Double
     public var handle: String
 
@@ -116,6 +122,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         usdRate: Double = 7.1,
         jpyRate: Double = AppSettings.defaultJPYRate,
         displayCurrency: Currency = .cny,
+        useCustomDisplayCurrency: Bool = false,
+        customDisplayCurrency: DisplayCurrency? = nil,
+        exchangeRatesPerUSD: [String: Double] = [:],
+        customCurrencyRatesPerUSD: [String: Double] = [:],
         remindHours: Double = 24,
         handle: String = ""
     ) {
@@ -123,12 +133,37 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.usdRate = usdRate
         self.jpyRate = jpyRate
         self.displayCurrency = displayCurrency
+        self.useCustomDisplayCurrency = useCustomDisplayCurrency
+        self.customDisplayCurrency = customDisplayCurrency
+        self.exchangeRatesPerUSD = Self.sanitizedRates(exchangeRatesPerUSD)
+        self.customCurrencyRatesPerUSD = Self.sanitizedRates(customCurrencyRatesPerUSD)
         self.remindHours = remindHours
         self.handle = handle
     }
 
+    private static func sanitizedRates(_ raw: [String: Double]) -> [String: Double] {
+        var clean: [String: Double] = [:]
+        for (k, v) in raw {
+            let code = DisplayCurrency.normalizedCode(k)
+            if !code.isEmpty, v.isFinite, v > 0 {
+                clean[code] = v
+            }
+        }
+        return clean
+    }
+
+    public var effectiveDisplayCurrency: DisplayCurrency {
+        if useCustomDisplayCurrency, let custom = customDisplayCurrency {
+            return custom
+        }
+        return DisplayCurrency(currency: displayCurrency)
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, usdRate, jpyRate, displayCurrency, remindHours, handle
+        case id, usdRate, jpyRate, displayCurrency
+        case useCustomDisplayCurrency, customDisplayCurrency
+        case exchangeRatesPerUSD, customCurrencyRatesPerUSD
+        case remindHours, handle
     }
 
     public init(from decoder: Decoder) throws {
@@ -136,7 +171,31 @@ public struct AppSettings: Codable, Equatable, Sendable {
         id = try container.decode(String.self, forKey: .id)
         usdRate = try container.decode(Double.self, forKey: .usdRate)
         jpyRate = try container.decodeIfPresent(Double.self, forKey: .jpyRate) ?? Self.defaultJPYRate
-        displayCurrency = try container.decodeIfPresent(Currency.self, forKey: .displayCurrency) ?? .cny
+        let legacyCurrency = try container.decodeIfPresent(Currency.self, forKey: .displayCurrency) ?? .cny
+        let decodedUseCustom = try container.decodeIfPresent(Bool.self, forKey: .useCustomDisplayCurrency)
+        let decodedCustom = try container.decodeIfPresent(DisplayCurrency.self, forKey: .customDisplayCurrency)
+
+        if let decodedUseCustom {
+            displayCurrency = legacyCurrency
+            useCustomDisplayCurrency = decodedUseCustom
+            customDisplayCurrency = decodedCustom
+        } else if legacyCurrency == .jpy {
+            // Auto-migrate legacy JPY selection into a custom DisplayCurrency without losing user preference.
+            displayCurrency = .cny
+            useCustomDisplayCurrency = true
+            customDisplayCurrency = decodedCustom ?? .jpy
+        } else {
+            displayCurrency = legacyCurrency
+            useCustomDisplayCurrency = false
+            customDisplayCurrency = decodedCustom
+        }
+
+        exchangeRatesPerUSD = Self.sanitizedRates(
+            try container.decodeIfPresent([String: Double].self, forKey: .exchangeRatesPerUSD) ?? [:]
+        )
+        customCurrencyRatesPerUSD = Self.sanitizedRates(
+            try container.decodeIfPresent([String: Double].self, forKey: .customCurrencyRatesPerUSD) ?? [:]
+        )
         remindHours = try container.decode(Double.self, forKey: .remindHours)
         handle = try container.decode(String.self, forKey: .handle)
     }

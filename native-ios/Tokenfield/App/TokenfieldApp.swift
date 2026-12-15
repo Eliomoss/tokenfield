@@ -5,11 +5,76 @@ import AppKit
 import QuartzCore
 
 @MainActor
+private final class BackgroundMaintenanceCoordinator {
+    private var periodicTask: Task<Void, Never>?
+    private var wakeTask: Task<Void, Never>?
+    private var wakeObserver: NSObjectProtocol?
+    private var isStarted = false
+    private var inFlight = false
+    private var cycleHandler: (@MainActor () async -> Void)?
+
+    func configure(cycleHandler: @escaping @MainActor () async -> Void) {
+        self.cycleHandler = cycleHandler
+    }
+
+    func start() {
+        guard !isStarted else { return }
+        isStarted = true
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.scheduleWakeCheck()
+            }
+        }
+
+        periodicTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            while !Task.isCancelled {
+                await self?.runCycle()
+                do { try await Task.sleep(for: .seconds(60)) } catch { break }
+            }
+        }
+    }
+
+    private func scheduleWakeCheck() {
+        wakeTask?.cancel()
+        wakeTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            await self?.runCycle()
+        }
+    }
+
+    private func runCycle() async {
+        guard !inFlight, let handler = cycleHandler else { return }
+        inFlight = true
+        defer { inFlight = false }
+        await handler()
+    }
+
+    func stop() {
+        isStarted = false
+        periodicTask?.cancel()
+        periodicTask = nil
+        wakeTask?.cancel()
+        wakeTask = nil
+        if let observer = wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            wakeObserver = nil
+        }
+    }
+}
+
+@MainActor
 private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelegate {
     private weak var connectedMonitor: CodexMonitorStore?
     private weak var connectedAntigravity: AntigravityMonitorStore?
     private weak var connectedClaudeCode: ClaudeCodeMonitorStore?
     private var liveCapsule: LiveIslandStatusItemController?
+    private let backgroundMaintenance = BackgroundMaintenanceCoordinator()
     #if TOKENFIELD_MAC_LIVE_ACTIVITY
     // The type itself is unavailable before 27.3; stored properties cannot be availability-gated.
     private var liveActivityStorage: AnyObject?
@@ -87,19 +152,24 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
     }
 
     func connectLiveMonitors(
+        store: AppStore,
+        exchangeRates: ExchangeRateStore,
+        githubCard: GitHubCardPublisherStore,
         codex monitor: CodexMonitorStore,
         antigravity: AntigravityMonitorStore,
         claudeCode: ClaudeCodeMonitorStore,
         geminiCLI: GeminiCLIMonitorStore,
         cursorMonitor: CursorMonitorStore,
         agentBridge: AgentBridgeMonitorStore,
+        thirdPartyPricing: ThirdPartyAgentPricingStore,
         telemetryHub: TelemetryHub,
         wasteGuard: CodexQuotaWasteGuardStore,
         agentVisibility: AgentVisibilityPreferences,
         folderSync: FolderSyncService,
         statusBar: CodexStatusBarController,
         navigation: CodexNotificationNavigation,
-        islandPreferences: DynamicIslandPreferences
+        islandPreferences: DynamicIslandPreferences,
+        publishCrossDeviceDigest: @escaping @MainActor () -> Void
     ) {
         guard connectedMonitor !== monitor || connectedAntigravity !== antigravity || connectedClaudeCode !== claudeCode else { return }
         hasBootstrappedMonitors = true
@@ -189,7 +259,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
             }
         }
 
-        let syncAll: @MainActor () -> Void = { [weak self, weak statusBar, weak monitor, weak antigravity, weak claudeCode, weak geminiCLI, weak cursorMonitor, weak agentBridge, weak telemetryHub, weak wasteGuard, weak agentVisibility, weak islandPreferences] in
+        let syncAll: @MainActor () -> Void = { [weak self, weak statusBar, weak store, weak monitor, weak antigravity, weak claudeCode, weak geminiCLI, weak cursorMonitor, weak agentBridge, weak thirdPartyPricing, weak telemetryHub, weak wasteGuard, weak agentVisibility, weak islandPreferences] in
             guard let monitor else { return }
             let now = Date()
             let showCodex = agentVisibility?.isEnabled(.codex) ?? true
@@ -259,6 +329,22 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
             }
             let connectedLabel = telemetryHub?.connectedSourcesLabel ?? ""
 
+            let thirdPartyTodaySpendLabels: [String: String] = {
+                guard let store, let thirdPartyPricing else { return [:] }
+                var map: [String: String] = [:]
+                for report in thirdPartyReports {
+                    guard let today = report.usage(for: now),
+                          let resolved = thirdPartyPricing.resolveDayCost(
+                            usage: today,
+                            report: report,
+                            catalog: store.catalog,
+                            settings: store.settings
+                          ) else { continue }
+                    map[report.id] = AgentBridgeUsageLabels.formattedCost(resolved, settings: store.settings)
+                }
+                return map
+            }()
+
             let currentMode = islandPreferences?.mode ?? .menuBarCapsule
             statusBar?.setLiveCapsuleActive(currentMode == .menuBarCapsule || currentMode == .menuBarOnTask)
             self?.liveCapsule?.setMode(currentMode, autoHideWhenIdle: islandPreferences?.autoHideWhenIdle ?? true)
@@ -275,6 +361,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
                 cursorSnapshot: cursorSnap,
                 cursorConnected: cursorHealthy,
                 thirdPartyReports: thirdPartyReports,
+                thirdPartyTodaySpendLabels: thirdPartyTodaySpendLabels,
                 connectedSources: connectedLabel,
                 enabledSources: agentVisibility?.enabledSources ?? DevTaskSource.allCases,
                 shortTagResolver: { [weak agentVisibility] source in
@@ -310,8 +397,51 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
         geminiCLI.onStatusChange = syncAll
         cursorMonitor.onStatusChange = syncAll
         agentBridge.onStatusChange = syncAll
+        thirdPartyPricing.onChange = { syncAll() }
         islandPreferences.onChange = { syncAll() }
         agentVisibility.onChange = { syncAll() }
+
+        backgroundMaintenance.configure { [weak store, weak exchangeRates, weak githubCard, weak monitor, weak antigravity, weak claudeCode, weak geminiCLI, weak cursorMonitor, weak agentBridge, weak thirdPartyPricing, weak agentVisibility] in
+            guard let store, let exchangeRates, let githubCard, let monitor, let antigravity,
+                  let claudeCode, let geminiCLI, let cursorMonitor, let agentBridge,
+                  let thirdPartyPricing, let agentVisibility else { return }
+            if !ProcessInfo.processInfo.arguments.contains("--ui-testing") {
+                await exchangeRates.refreshAllRatesIfNeeded(apply: store.applyExchangeRateTable)
+            }
+            publishCrossDeviceDigest()
+            let enabledThirdPartyReports = agentBridge.reports
+                .filter { agentVisibility.isEnabled($0.source) }
+                .map { $0.withDisplayName(agentVisibility.displayName(for: $0.source)) }
+            let enabledDiscoveredAgents = agentBridge.discoveredAgents
+                .filter { agentVisibility.isEnabled($0.source) }
+                .map { agent -> DiscoveredThirdPartyAgent in
+                    var copy = agent
+                    copy.displayName = agentVisibility.displayName(for: agent.source)
+                    return copy
+                }
+            let availableThirdParty = githubCard.availableThirdPartyAgents(
+                from: enabledThirdPartyReports,
+                discovered: enabledDiscoveredAgents
+            )
+            await githubCard.evaluateDailyAutoPublishIfNeeded(availableThirdPartyAgents: availableThirdParty) {
+                GitHubCardAggregationInput(
+                    codexSnapshot: monitor.snapshot,
+                    antigravitySnapshot: antigravity.snapshot,
+                    claudeCodeSnapshot: claudeCode.snapshot,
+                    geminiCLISnapshot: geminiCLI.snapshot,
+                    cursorSnapshot: cursorMonitor.snapshot,
+                    thirdPartyReports: enabledThirdPartyReports,
+                    thirdPartyPricing: thirdPartyPricing.configs,
+                    accounts: store.accounts,
+                    usages: store.usage,
+                    catalog: store.catalog,
+                    settings: store.settings
+                )
+            }
+        }
+        if !ProcessInfo.processInfo.arguments.contains("--ui-testing") {
+            backgroundMaintenance.start()
+        }
         syncAll()
     }
 
@@ -321,6 +451,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        backgroundMaintenance.stop()
         liveCapsule?.finish()
         guard #available(macOS 27.3, *), let liveActivity else { return .terminateNow }
         guard !finishingForTermination else { return .terminateLater }
@@ -333,6 +464,7 @@ private final class TokenfieldApplicationDelegate: NSObject, NSApplicationDelega
     }
     #else
     func applicationWillTerminate(_ notification: Notification) {
+        backgroundMaintenance.stop()
         liveCapsule?.finish()
     }
     #endif
@@ -363,6 +495,7 @@ struct TokenfieldApp: App {
     @State private var geminiCLIMonitor = GeminiCLIMonitorStore()
     @State private var cursorMonitor = CursorMonitorStore()
     @State private var agentBridge = AgentBridgeMonitorStore()
+    @State private var thirdPartyPricing = ThirdPartyAgentPricingStore()
     @State private var telemetryHub = TelemetryHub()
     @State private var quotaAlerts: CodexQuotaAlertStore
     @State private var quotaResetReminders: CodexQuotaResetReminderStore
@@ -438,27 +571,45 @@ struct TokenfieldApp: App {
         let gemini = _geminiCLIMonitor.wrappedValue
         let cursor = _cursorMonitor.wrappedValue
         let bridge = _agentBridge.wrappedValue
+        let pricingStore = _thirdPartyPricing.wrappedValue
         let hub = _telemetryHub.wrappedValue
         let wasteGuard = _quotaWasteGuard.wrappedValue
         let visibility = _agentVisibility.wrappedValue
         let sync = _folderSync.wrappedValue
+        let rates = _exchangeRates.wrappedValue
+        let cardPublisher = _githubCard.wrappedValue
+        let appStore = _store.wrappedValue
         let island = _islandPreferences.wrappedValue
         let approval = _approvalReminders.wrappedValue
+        let publishDigest: @MainActor () -> Void = { [weak appStore, weak monitor, weak history, weak sync] in
+            guard let appStore, let monitor, let history, let sync else { return }
+            Self.publishCrossDeviceDigest(
+                store: appStore,
+                codexMonitor: monitor,
+                quotaHistory: history,
+                folderSync: sync
+            )
+        }
         TokenfieldApplicationDelegate.pendingBootstrap = { delegate in
             delegate.connectLiveMonitors(
+                store: appStore,
+                exchangeRates: rates,
+                githubCard: cardPublisher,
                 codex: monitor,
                 antigravity: antigravity,
                 claudeCode: claudeCode,
                 geminiCLI: gemini,
                 cursorMonitor: cursor,
                 agentBridge: bridge,
+                thirdPartyPricing: pricingStore,
                 telemetryHub: hub,
                 wasteGuard: wasteGuard,
                 agentVisibility: visibility,
                 folderSync: sync,
                 statusBar: statusBar,
                 navigation: notifications.codexNavigation,
-                islandPreferences: island
+                islandPreferences: island,
+                publishCrossDeviceDigest: publishDigest
             )
             statusBar.startAfterWindow()
             approval.start()
@@ -515,6 +666,7 @@ struct TokenfieldApp: App {
                 geminiCLIMonitor: geminiCLIMonitor,
                 cursorMonitor: cursorMonitor,
                 agentBridge: agentBridge,
+                thirdPartyPricing: thirdPartyPricing,
                 telemetryHub: telemetryHub,
                 quotaAlerts: quotaAlerts,
                 quotaResetReminders: quotaResetReminders,
@@ -550,6 +702,7 @@ struct TokenfieldApp: App {
             .environment(geminiCLIMonitor)
             .environment(cursorMonitor)
             .environment(agentBridge)
+            .environment(thirdPartyPricing)
             .environment(telemetryHub)
             .environment(quotaAlerts)
             .environment(quotaResetReminders)
@@ -566,60 +719,29 @@ struct TokenfieldApp: App {
                 }
                 applicationDelegate.registerBootstrap {
                     applicationDelegate.connectLiveMonitors(
+                        store: store,
+                        exchangeRates: exchangeRates,
+                        githubCard: githubCard,
                         codex: codexMonitor,
                         antigravity: antigravityMonitor,
                         claudeCode: claudeCodeMonitor,
                         geminiCLI: geminiCLIMonitor,
                         cursorMonitor: cursorMonitor,
                         agentBridge: agentBridge,
+                        thirdPartyPricing: thirdPartyPricing,
                         telemetryHub: telemetryHub,
                         wasteGuard: quotaWasteGuard,
                         agentVisibility: agentVisibility,
                         folderSync: folderSync,
                         statusBar: codexStatusBar,
                         navigation: notifications.codexNavigation,
-                        islandPreferences: islandPreferences
+                        islandPreferences: islandPreferences,
+                        publishCrossDeviceDigest: { publishCrossDeviceDigest() }
                     )
                     codexStatusBar.startAfterWindow()
                 }
             }
             .task { approvalReminders.start() }
-            .task {
-                publishCrossDeviceDigest()
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                while !Task.isCancelled {
-                    publishCrossDeviceDigest()
-                    let enabledThirdPartyReports = agentBridge.reports
-                        .filter { agentVisibility.isEnabled($0.source) }
-                        .map { $0.withDisplayName(agentVisibility.displayName(for: $0.source)) }
-                    let enabledDiscoveredAgents = agentBridge.discoveredAgents
-                        .filter { agentVisibility.isEnabled($0.source) }
-                        .map { agent -> DiscoveredThirdPartyAgent in
-                            var copy = agent
-                            copy.displayName = agentVisibility.displayName(for: agent.source)
-                            return copy
-                        }
-                    let availableThirdParty = githubCard.availableThirdPartyAgents(
-                        from: enabledThirdPartyReports,
-                        discovered: enabledDiscoveredAgents
-                    )
-                    await githubCard.evaluateDailyAutoPublishIfNeeded(availableThirdPartyAgents: availableThirdParty) {
-                        GitHubCardAggregationInput(
-                            codexSnapshot: codexMonitor.snapshot,
-                            antigravitySnapshot: antigravityMonitor.snapshot,
-                            claudeCodeSnapshot: claudeCodeMonitor.snapshot,
-                            geminiCLISnapshot: geminiCLIMonitor.snapshot,
-                            cursorSnapshot: cursorMonitor.snapshot,
-                            thirdPartyReports: enabledThirdPartyReports,
-                            accounts: store.accounts,
-                            usages: store.usage,
-                            catalog: store.catalog,
-                            settings: store.settings
-                        )
-                    }
-                    do { try await Task.sleep(for: .seconds(60)) } catch { break }
-                }
-            }
             .onChange(of: codexMonitor.accountUsage) { _, _ in
                 publishCrossDeviceDigest()
             }
@@ -637,6 +759,20 @@ struct TokenfieldApp: App {
 
     #if os(macOS)
     private func publishCrossDeviceDigest() {
+        Self.publishCrossDeviceDigest(
+            store: store,
+            codexMonitor: codexMonitor,
+            quotaHistory: quotaHistory,
+            folderSync: folderSync
+        )
+    }
+
+    private static func publishCrossDeviceDigest(
+        store: AppStore,
+        codexMonitor: CodexMonitorStore,
+        quotaHistory: CodexQuotaHistoryStore,
+        folderSync: FolderSyncService
+    ) {
         let now = Date()
         let heatmap = QuotaHeatmapEngine.build(
             observations: quotaHistory.observations,

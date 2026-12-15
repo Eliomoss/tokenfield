@@ -40,13 +40,13 @@ struct SpendPresentation {
     }
     func percentage(for slice: SpendSlice) -> Int { Int((fraction(for: slice) * 100).rounded()) }
     func money(for slice: SpendSlice) -> String {
-        slice.cny.isFinite ? NativeFormat.displayMoney(cny: slice.cny, settings: settings) : settings.displayCurrency.symbol + scientific(logarithms[slice.id]!)
+        slice.cny.isFinite ? NativeFormat.displayMoney(cny: slice.cny, settings: settings) : settings.effectiveDisplayCurrency.resolvedSymbol + scientific(logarithms[slice.id]!)
     }
     var totalMoney: String { dailyMoney(days: 1) }
     func dailyMoney(days: Int) -> String {
         let divisor = Double(max(1, days))
         if let total { return NativeFormat.displayMoney(cny: total / divisor, settings: settings) }
-        return settings.displayCurrency.symbol + scientific(largestLog + log(scaledTotal) - log(divisor))
+        return settings.effectiveDisplayCurrency.resolvedSymbol + scientific(largestLog + log(scaledTotal) - log(divisor))
     }
     var serial: String {
         if let total {

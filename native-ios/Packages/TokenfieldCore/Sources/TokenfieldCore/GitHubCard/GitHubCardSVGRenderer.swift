@@ -65,31 +65,12 @@ public enum GitHubCardSVGRenderer {
     }
 
     public static func formatMoney(_ value: Double?, currency: Currency) -> String {
+        formatMoney(value, displayCurrency: DisplayCurrency(currency: currency))
+    }
+
+    public static func formatMoney(_ value: Double?, displayCurrency: DisplayCurrency) -> String {
         guard let value, value.isFinite else { return "—" }
-        let safe = max(0, value)
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = true
-        formatter.groupingSeparator = ","
-        formatter.groupingSize = 3
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        switch currency {
-        case .cny:
-            formatter.minimumFractionDigits = 2
-            formatter.maximumFractionDigits = 2
-            let num = formatter.string(from: NSNumber(value: safe)) ?? String(format: "%.2f", safe)
-            return "¥\(num)"
-        case .usd:
-            formatter.minimumFractionDigits = 2
-            formatter.maximumFractionDigits = 2
-            let num = formatter.string(from: NSNumber(value: safe)) ?? String(format: "%.2f", safe)
-            return "$\(num)"
-        case .jpy:
-            formatter.minimumFractionDigits = 0
-            formatter.maximumFractionDigits = 0
-            let num = formatter.string(from: NSNumber(value: safe.rounded())) ?? "\(Int(safe.rounded()))"
-            return "JP¥\(num)"
-        }
+        return Finance.formatMoney(max(0, value), displayCurrency: displayCurrency, grouped: true)
     }
 
     private static func escapeXML(_ text: String) -> String {
@@ -150,7 +131,7 @@ public enum GitHubCardSVGRenderer {
         let thirdMetricValue: String
         if options.showAPIValue {
             thirdMetricLabel = isEN ? "Est. API Value" : "等价 API 价值"
-            thirdMetricValue = escapeXML(formatMoney(summary.equivalentAPIValue, currency: summary.displayCurrency))
+            thirdMetricValue = escapeXML(formatMoney(summary.equivalentAPIValue, displayCurrency: summary.resolvedDisplayCurrency))
         } else {
             thirdMetricLabel = isEN ? "Active Streak" : "连续活跃"
             thirdMetricValue = isEN ? "\(summary.currentStreakDays)d" : "\(summary.currentStreakDays) 天"

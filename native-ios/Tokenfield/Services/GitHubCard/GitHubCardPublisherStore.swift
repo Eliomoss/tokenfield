@@ -34,7 +34,7 @@ enum GitHubCardPublishError: LocalizedError, Equatable {
         case .featureDisabled:
             return "请先开启「GitHub 主页卡片」开关后再发布。"
         case .invalidRepository:
-            return "目标仓库格式无效，请输入 owner/repo（例如 yourname/yourname）。"
+            return "目标仓库格式无效，请输入 owner/repo（例如 octocat/octocat）。"
         case .missingLocalDirectory:
             return "请先选择一个已克隆到本地的 GitHub 仓库文件夹。"
         case .staleBookmark:
@@ -156,6 +156,7 @@ final class GitHubCardPublisherStore {
     private static let configKey = "github-card.config.v1"
     private static let bookmarkKey = "github-card.repo-bookmark.v1"
     private static let pathKey = "github-card.repo-path.v1"
+    private static let lastAutoCurrencyKey = "github-card.last-auto-currency-code.v1"
 
     var config: GitHubCardConfig {
         didSet { persistConfig() }
@@ -487,7 +488,7 @@ final class GitHubCardPublisherStore {
         let combined = cachedOtherLedgers.isEmpty
             ? mergedDevice
             : GitHubCardLedger.mergeAcrossDevices([mergedDevice] + cachedOtherLedgers)
-        let opts = config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents)
+        let opts = config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents, settings: input.settings)
         return GitHubCardAggregator.summarize(
             records: combined,
             settings: input.settings,
@@ -510,7 +511,7 @@ final class GitHubCardPublisherStore {
         )
     }
 
-    /// Invoked from the existing in-app periodic timer loop; respects user-configured interval without creating launchd daemons.
+    /// Invoked from the app-lifetime background maintenance coordinator; respects user-configured interval without creating launchd daemons.
     func evaluateDailyAutoPublishIfNeeded(
         availableThirdPartyAgents: [GitHubCardThirdPartyAgent] = [],
         inputProvider: () -> GitHubCardAggregationInput,
@@ -524,21 +525,28 @@ final class GitHubCardPublisherStore {
               config.sanitizedRepository != nil else {
             return
         }
+        let input = inputProvider()
+        let resolvedCurrency = config.cardCurrencyChoice.resolved(for: input.settings)
+        let lastCurrencyCode = defaults.string(forKey: Self.lastAutoCurrencyKey)
+        let currencyChanged = lastCurrencyCode != nil && lastCurrencyCode != resolvedCurrency.code
         let interval = config.autoPublishIntervalSeconds
-        if let lastPublished = config.lastPublishedAt, now.timeIntervalSince(lastPublished) < interval {
+        if !currencyChanged, let lastPublished = config.lastPublishedAt, now.timeIntervalSince(lastPublished) < interval {
             return
         }
         let retryCooldown = min(interval, 600)
-        if let lastAttempt = lastAutoAttemptAt, now.timeIntervalSince(lastAttempt) < retryCooldown {
+        if !currencyChanged, let lastAttempt = lastAutoAttemptAt, now.timeIntervalSince(lastAttempt) < retryCooldown {
             return
         }
         lastAutoAttemptAt = now
-        _ = await publishNow(
-            input: inputProvider(),
+        let result = await publishNow(
+            input: input,
             availableThirdPartyAgents: availableThirdPartyAgents,
             now: now,
             calendar: calendar
         )
+        if case .success = result {
+            defaults.set(resolvedCurrency.code, forKey: Self.lastAutoCurrencyKey)
+        }
     }
 
     @discardableResult
@@ -588,7 +596,7 @@ final class GitHubCardPublisherStore {
             existingDeviceRecords: existing.current,
             otherDeviceLedgers: existing.others,
             input: input,
-            options: config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents),
+            options: config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents, settings: input.settings),
             now: now,
             calendar: calendar
         )
@@ -683,6 +691,7 @@ final class GitHubCardPublisherStore {
             let today = DateCodec.day(now, calendar: calendar)
             config.lastPublishedDay = today
             config.lastPublishedAt = now
+            defaults.set(config.cardCurrencyChoice.resolved(for: input.settings).code, forKey: Self.lastAutoCurrencyKey)
             lastPublishedSummary = bundle.summary
             lastStatusIsError = false
             let timeStr = now.formatted(date: .omitted, time: .shortened)

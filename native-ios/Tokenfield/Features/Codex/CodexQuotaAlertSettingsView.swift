@@ -179,10 +179,10 @@ struct CodexQuotaAlertSettingsView: View {
                 } else {
                     let scheduled = resets.scheduledDates.filter { $0 > date }
                     if scheduled.isEmpty {
-                        Text("等待有效额度上报").foregroundStyle(.secondary)
+                        Text("当前无受限窗口，额度用尽后将自动排程恢复提醒").foregroundStyle(.secondary)
                     } else {
                         ForEach(scheduled, id: \.self) { date in
-                            LabeledContent("预计重置", value: date.formatted(date: .abbreviated, time: .shortened))
+                            LabeledContent("预计完全恢复可用", value: date.formatted(date: .abbreviated, time: .shortened))
                         }
                     }
                     if let latestResetDelivery {
@@ -213,7 +213,7 @@ struct CodexQuotaAlertSettingsView: View {
                 }
             }
         } header: { Text("额度重置") } footer: {
-            Text("仅在受限额度真正恢复可用时通知：周限额用尽时不会提前通知 5 小时重置，5 小时用尽时也不会提前通知周限额重置。退出应用后系统仍可送达。")
+            Text("仅在额度用尽受限时，按全部受限窗口完全恢复可用的时间（含 45 秒时钟缓冲）提醒一次；周限额用尽期间不会提前提醒 5 小时重置。退出应用后系统仍可送达。")
         }
     }
 }

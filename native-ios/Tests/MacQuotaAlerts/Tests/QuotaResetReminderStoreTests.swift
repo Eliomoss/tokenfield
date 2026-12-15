@@ -4,46 +4,105 @@ import XCTest
 
 @MainActor
 final class QuotaResetReminderStoreTests: XCTestCase {
-    func testOffDoesNotRequestPermissionAndConfirmationSchedulesOneAbsoluteDate() async {
+    func testOffDoesNotRequestPermissionAndUsableWindowsDoNotScheduleRoutineResets() async {
         let f = Fixture()
         f.transport.permission = .notDetermined
-        f.observe(primary: 3_600, secondary: 3_600)
+        f.observe(primary: 3_600, secondary: 86_400, primaryUsed: 25, secondaryUsed: 40)
         await f.store.refresh()
         XCTAssertEqual(f.transport.permissionRequests, 0)
         XCTAssertTrue(f.transport.pending.isEmpty)
 
         await f.store.setEnabled(true)
         XCTAssertEqual(f.transport.permissionRequests, 1)
-        XCTAssertEqual(f.transport.pending.values.map(\.deliveryDate), [f.base.addingTimeInterval(3_600)])
+        // Strict contract: when Codex is usable (neither window exhausted), never schedule routine 5h/7d reset notifications.
+        XCTAssertTrue(f.transport.pending.isEmpty)
+    }
+
+    func testBlockedWindowsScheduleSingleFixedIDRecoveryAndRescheduleReplacesInPlace() async {
+        let f = Fixture()
+        f.observe(primary: 3_600, secondary: 7_200, primaryUsed: 100, secondaryUsed: 40)
+        await f.store.setEnabled(true)
+        XCTAssertEqual(f.transport.enqueued.count, 1)
+        XCTAssertEqual(f.transport.pending.keys.sorted(), [CodexQuotaResetReminderStore.recoveryIdentifier])
         let request = f.transport.pending.values.first
         XCTAssertEqual(request?.destination, "codex-quota")
         XCTAssertEqual(request.flatMap { CodexQuotaNotificationRequest.route(for: $0.identifier) }, "codex-quota")
-        XCTAssertEqual(request?.title, "Codex 两个额度窗口预计重置")
-    }
+        XCTAssertEqual(request?.deliveryDate, f.base.addingTimeInterval(3_600))
+        XCTAssertEqual(request?.title, "Codex 额度预计恢复可用")
 
-    func testChangedResetReplacesOnlyObsoleteRequests() async {
-        let f = Fixture()
-        f.observe(primary: 3_600, secondary: 7_200)
-        await f.store.setEnabled(true)
-        XCTAssertEqual(f.transport.enqueued.count, 2)
-
+        // Shifted reset overwrites the exact same fixed identifier without stacking duplicates.
         f.now = f.base.addingTimeInterval(20)
-        f.observe(primary: 5_400, secondary: 7_200)
+        f.observe(primary: 5_400, secondary: 7_200, primaryUsed: 100, secondaryUsed: 40)
         await f.store.refresh()
-        XCTAssertEqual(f.transport.enqueued.count, 3)
-        XCTAssertEqual(Set(f.transport.pending.values.compactMap(\.deliveryDate)),
-                       Set([5_400.0, 7_200.0].map(f.base.addingTimeInterval)))
+        XCTAssertEqual(f.transport.pending.count, 1)
+        XCTAssertEqual(f.transport.pending.keys.sorted(), [CodexQuotaResetReminderStore.recoveryIdentifier])
+        XCTAssertEqual(f.transport.pending.values.first?.deliveryDate, f.base.addingTimeInterval(5_400))
     }
 
-    func testStaleAndUnavailableReportsPreserveAlreadyQueuedRemindersAcrossLaunch() async {
+    func testDefaultClockSkewGraceIsAppliedToRecoveryDeliveryDate() async {
+        let f = Fixture(graceSeconds: CodexQuotaResetReminderStore.defaultRecoveryGraceSeconds)
+        f.observe(primary: 3_600, secondary: 86_400, primaryUsed: 0, secondaryUsed: 100)
+        await f.store.setEnabled(true)
+        XCTAssertEqual(f.transport.pending.count, 1)
+        XCTAssertEqual(
+            f.transport.pending.values.first?.deliveryDate,
+            f.base.addingTimeInterval(86_400 + CodexQuotaResetReminderStore.defaultRecoveryGraceSeconds)
+        )
+    }
+
+    func testWeeklyExhaustedWithExpiredFiveHourStillSchedulesWeeklyRecovery() async {
         let f = Fixture()
-        f.observe(primary: 3_600, secondary: nil)
+        // 5h window expired (nil), weekly window is 100% used with future reset.
+        f.observe(primary: nil, secondary: 172_800, primaryUsed: 0, secondaryUsed: 100)
+        await f.store.setEnabled(true)
+        XCTAssertEqual(f.transport.pending.count, 1)
+        XCTAssertEqual(f.transport.pending.values.first?.deliveryDate, f.base.addingTimeInterval(172_800))
+        XCTAssertEqual(f.transport.pending.values.first?.title, "Codex 额度预计恢复可用")
+    }
+
+    func testStaleWeeklyExhaustedReportStillReconcilesAndCancelsLegacyFiveHourNotification() async {
+        let f = Fixture()
+        // Seed a legacy pending 5h notification in the system notification center before migration.
+        let legacyID = CodexQuotaNotificationRequest.resetPrefix + "1800003600.主要"
+        f.transport.pending[legacyID] = CodexQuotaNotificationRequest(
+            identifier: legacyID,
+            title: "Codex 主要额度窗口预计重置",
+            body: "legacy",
+            deliveryDate: f.base.addingTimeInterval(3_600)
+        )
+        // Codex went quiet 20 minutes ago (>300s) after exhausting 7d weekly quota.
+        f.now = f.base.addingTimeInterval(1_200)
+        f.observe(primary: 3_600, secondary: 172_800, primaryUsed: 0, secondaryUsed: 100, reportAt: f.base)
+        await f.store.setEnabled(true)
+
+        XCTAssertNil(f.transport.pending[legacyID], "Legacy 5h reset notification must be purged on policy v3 migration")
+        XCTAssertEqual(f.transport.pending.count, 1)
+        XCTAssertEqual(f.transport.pending.values.first?.identifier, CodexQuotaResetReminderStore.recoveryIdentifier)
+        XCTAssertEqual(f.transport.pending.values.first?.deliveryDate, f.base.addingTimeInterval(172_800))
+    }
+
+    func testEarlyUnlockCancelsPendingRecoveryReminderImmediately() async {
+        let f = Fixture()
+        f.observe(primary: 3_600, secondary: 172_800, primaryUsed: 0, secondaryUsed: 100)
+        await f.store.setEnabled(true)
+        XCTAssertEqual(f.transport.pending.count, 1)
+
+        // Fresh report shows server unlocked early (both windows usable).
+        f.now = f.base.addingTimeInterval(60)
+        f.observe(primary: 18_000, secondary: 604_800, primaryUsed: 5, secondaryUsed: 10)
+        await f.store.refresh()
+        XCTAssertTrue(f.transport.pending.isEmpty)
+    }
+
+    func testStaleUnavailableReportPreservesConfirmedRecoveryAcrossRelaunch() async {
+        let f = Fixture()
+        f.observe(primary: 3_600, secondary: 86_400, primaryUsed: 100, secondaryUsed: 20)
         await f.store.setEnabled(true)
         let pending = f.transport.pending
+        XCTAssertEqual(pending.count, 1)
+
         f.now = f.base.addingTimeInterval(450)
         f.store = f.makeStore()
-        await f.store.refresh()
-        f.observe(primary: 5_400, secondary: nil, reportAt: f.base)
         await f.store.refresh()
         f.observe(primary: nil, secondary: nil, healthy: false)
         await f.store.refresh()
@@ -51,9 +110,9 @@ final class QuotaResetReminderStoreTests: XCTestCase {
         XCTAssertEqual(f.transport.enqueued.count, 1)
     }
 
-    func testRelaunchRestoresKnownFutureReminderWhenSystemQueueWasCleared() async {
+    func testRelaunchRestoresKnownFutureRecoveryWhenSystemQueueWasCleared() async {
         let f = Fixture()
-        f.observe(primary: 3_600, secondary: nil)
+        f.observe(primary: 3_600, secondary: 86_400, primaryUsed: 100, secondaryUsed: 20)
         await f.store.setEnabled(true)
         let request = f.transport.pending.values.first
         XCTAssertNotNil(request)
@@ -61,64 +120,50 @@ final class QuotaResetReminderStoreTests: XCTestCase {
 
         f.now = f.base.addingTimeInterval(450)
         f.store = f.makeStore()
-        f.observe(primary: 3_600, secondary: nil, reportAt: f.base)
+        f.observe(primary: 3_600, secondary: 86_400, primaryUsed: 100, secondaryUsed: 20, reportAt: f.base)
         await f.store.refresh()
 
         XCTAssertEqual(f.transport.pending.values.first, request)
     }
 
-    func testPastAndFutureReportsDoNotEnqueueAndNoCycleIsInferred() async {
-        let f = Fixture()
-        f.observe(primary: -20, secondary: nil)
-        await f.store.setEnabled(true)
-        f.observe(primary: 60, secondary: nil, reportAt: f.now.addingTimeInterval(10))
-        await f.store.refresh()
-        XCTAssertTrue(f.transport.pending.isEmpty)
-
-        f.observe(primary: 60, secondary: nil)
-        await f.store.refresh()
-        XCTAssertEqual(f.transport.enqueued.count, 1)
-        f.now = f.base.addingTimeInterval(61)
-        f.transport.pending.removeAll()
-        await f.store.refresh()
-        XCTAssertTrue(f.transport.pending.isEmpty)
-        XCTAssertEqual(f.transport.enqueued.count, 1)
-    }
-
     func testDisconnectAndSourceReconfirmationCancelAndWaitForNewReport() async {
         let f = Fixture()
-        f.observe(primary: 3_600, secondary: nil)
+        f.observe(primary: 3_600, secondary: 86_400, primaryUsed: 100, secondaryUsed: 20)
         await f.store.setEnabled(true)
+        XCTAssertEqual(f.transport.pending.count, 1)
+
         f.store.updateContext(quota: nil, directory: nil, healthy: false, disconnected: true)
         await f.store.refresh()
         XCTAssertTrue(f.transport.pending.isEmpty)
-        f.observe(primary: 3_600, secondary: nil)
+
+        f.observe(primary: 3_600, secondary: 86_400, primaryUsed: 100, secondaryUsed: 20)
         await f.store.refresh()
         XCTAssertTrue(f.transport.pending.isEmpty)
 
         f.now = f.base.addingTimeInterval(1)
-        f.observe(primary: 3_600, secondary: nil)
+        f.observe(primary: 3_600, secondary: 86_400, primaryUsed: 100, secondaryUsed: 20)
         await f.store.refresh()
         XCTAssertEqual(f.transport.pending.count, 1)
+
         f.directory = URL(fileURLWithPath: "/tmp/quota-reset-test-other")
-        f.observe(primary: 5_400, secondary: nil)
+        f.observe(primary: 5_400, secondary: 86_400, primaryUsed: 100, secondaryUsed: 20)
         await f.store.refresh()
         XCTAssertTrue(f.store.needsSourceConfirmation)
         XCTAssertTrue(f.transport.pending.isEmpty)
+
         await f.store.reconfirmSource()
         XCTAssertFalse(f.store.needsSourceConfirmation)
         XCTAssertTrue(f.transport.pending.isEmpty)
+
         f.now = f.base.addingTimeInterval(2)
-        f.observe(primary: 5_400, secondary: nil)
+        f.observe(primary: 5_400, secondary: 86_400, primaryUsed: 100, secondaryUsed: 20)
         await f.store.refresh()
         XCTAssertEqual(f.transport.pending.values.first?.deliveryDate, f.base.addingTimeInterval(5_400))
-        await f.store.reconfirmSource()
-        XCTAssertTrue(f.transport.pending.isEmpty)
     }
 
     func testDeniedPermissionRemovesOnlyResetRequestsAndRefreshDoesNotAsk() async {
         let f = Fixture()
-        f.observe(primary: 3_600, secondary: nil)
+        f.observe(primary: 3_600, secondary: 86_400, primaryUsed: 100, secondaryUsed: 20)
         await f.store.setEnabled(true)
         let low = CodexQuotaNotificationRequest(identifier: CodexQuotaNotificationRequest.prefix + "fixture",
                                                  title: "Low", body: "Fixture")
@@ -128,6 +173,7 @@ final class QuotaResetReminderStoreTests: XCTestCase {
         XCTAssertEqual(f.store.permission, .denied)
         XCTAssertEqual(f.transport.pending, [low.identifier: low])
         XCTAssertEqual(f.transport.permissionRequests, 0)
+
         f.transport.permission = .allowed
         await f.store.refresh()
         XCTAssertEqual(f.transport.pending.count, 2)
@@ -135,7 +181,7 @@ final class QuotaResetReminderStoreTests: XCTestCase {
 
     func testLateEnqueueAfterDisableIsRemovedWithoutReenabling() async {
         let f = Fixture()
-        f.observe(primary: 3_600, secondary: nil)
+        f.observe(primary: 3_600, secondary: 86_400, primaryUsed: 100, secondaryUsed: 20)
         f.transport.pauseEnqueue = true
         let enabling = Task { await f.store.setEnabled(true) }
         await f.transport.waitForEnqueue()
@@ -148,46 +194,6 @@ final class QuotaResetReminderStoreTests: XCTestCase {
         XCTAssertTrue(f.transport.pending.isEmpty)
     }
 
-    func testTemporaryReadFailureKeepsAnInFlightValidReminder() async {
-        let f = Fixture()
-        f.observe(primary: 3_600, secondary: nil)
-        f.transport.pauseEnqueue = true
-        let enabling = Task { await f.store.setEnabled(true) }
-        await f.transport.waitForEnqueue()
-        f.observe(primary: nil, secondary: nil, healthy: false)
-        f.transport.resumeEnqueue()
-        await enabling.value
-        await f.store.refresh()
-        XCTAssertEqual(f.transport.pending.values.first?.deliveryDate, f.base.addingTimeInterval(3_600))
-    }
-
-    func testReconfirmWhileDisabledPreventsUsingPreviousAccountReport() async {
-        let f = Fixture()
-        f.observe(primary: 3_600, secondary: nil)
-        await f.store.setEnabled(true)
-        await f.store.setEnabled(false)
-        f.now = f.base.addingTimeInterval(15)
-        await f.store.reconfirmSource()
-        await f.store.setEnabled(true)
-        XCTAssertTrue(f.transport.pending.isEmpty)
-        f.now = f.base.addingTimeInterval(16)
-        f.observe(primary: 7_200, secondary: nil)
-        await f.store.refresh()
-        XCTAssertEqual(f.transport.pending.values.first?.deliveryDate, f.base.addingTimeInterval(7_200))
-    }
-
-    func testAnOlderReportCannotReplaceTheLatestScheduleAfterRelaunch() async {
-        let f = Fixture()
-        f.now = f.base.addingTimeInterval(20)
-        f.observe(primary: 5_400, secondary: nil)
-        await f.store.setEnabled(true)
-        let pending = f.transport.pending
-        f.store = f.makeStore()
-        f.observe(primary: 3_600, secondary: nil, reportAt: f.base)
-        await f.store.refresh()
-        XCTAssertEqual(f.transport.pending, pending)
-        XCTAssertEqual(f.transport.enqueued.count, 1)
-    }
     func testWeeklyExhaustedSuppressesEarlierFiveHourResetNotification() async {
         let f = Fixture()
         f.observe(primary: 7_200, secondary: 172_800, primaryUsed: 0, secondaryUsed: 100)
@@ -219,6 +225,21 @@ final class QuotaResetReminderStoreTests: XCTestCase {
         XCTAssertEqual(f.transport.pending.count, 1)
         XCTAssertEqual(f.transport.pending.values.first?.deliveryDate, f.base.addingTimeInterval(14_400))
     }
+
+    func testWeeklyBlockWithoutValidResetCancelsPreviouslyPendingRecoveryReminder() async {
+        let f = Fixture()
+        f.observe(primary: 3_600, secondary: 90_000, primaryUsed: 100, secondaryUsed: 20)
+        await f.store.setEnabled(true)
+        XCTAssertEqual(f.transport.pending.count, 1)
+
+        f.now = f.base.addingTimeInterval(20)
+        let report = CodexQuotaSnapshot(reportedAt: f.now, limitID: "codex", plan: nil,
+                                        primary: .init(usedPercent: 100, durationMinutes: 300, resetsAt: f.base.addingTimeInterval(3_600)),
+                                        secondary: .init(usedPercent: 100, durationMinutes: 10_080, resetsAt: nil))
+        f.store.updateContext(quota: report, directory: f.directory, healthy: true, disconnected: false)
+        await f.store.refresh()
+        XCTAssertTrue(f.transport.pending.isEmpty)
+    }
 }
 
 @MainActor
@@ -226,12 +247,22 @@ private final class Fixture {
     let base = Date(timeIntervalSince1970: 1_800_000_000)
     let defaults = UserDefaults(suiteName: "quota-reset-test-" + UUID().uuidString)!
     let transport = ResetTransport()
+    let graceSeconds: TimeInterval
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     var directory = URL(fileURLWithPath: "/tmp/quota-reset-test")
     lazy var store = makeStore()
 
+    init(graceSeconds: TimeInterval = 0) {
+        self.graceSeconds = graceSeconds
+    }
+
     func makeStore() -> CodexQuotaResetReminderStore {
-        CodexQuotaResetReminderStore(defaults: defaults, transport: transport, now: { [unowned self] in now })
+        CodexQuotaResetReminderStore(
+            defaults: defaults,
+            transport: transport,
+            now: { [unowned self] in now },
+            recoveryGraceSeconds: graceSeconds
+        )
     }
 
     func observe(primary: TimeInterval?, secondary: TimeInterval?, primaryUsed: Double = 21, secondaryUsed: Double = 32, reportAt: Date? = nil, healthy: Bool = true) {

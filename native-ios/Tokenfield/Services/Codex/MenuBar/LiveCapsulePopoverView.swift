@@ -295,8 +295,11 @@ struct LiveCapsulePopoverView: View {
     }
 
     private var quotaStrip: some View {
-        VStack(spacing: 6) {
-            if let five = model.fiveHourRemaining {
+        let weeklyExhausted = model.weeklyRemaining.map { $0 <= 0 } ?? false
+        return VStack(spacing: 6) {
+            if weeklyExhausted {
+                quotaChip(title: "Codex 5 小时剩余额度", value: "待周重置", warning: true)
+            } else if let five = model.fiveHourRemaining {
                 quotaChip(title: "Codex 5 小时剩余额度", value: "\(Int(five.rounded()))%", warning: five <= 20)
             }
             if let weekly = model.weeklyRemaining {
@@ -339,11 +342,16 @@ struct LiveCapsulePopoverView: View {
                     HStack(spacing: 6) {
                         Text(report.displayName).fontWeight(.medium)
                         Spacer(minLength: 4)
-                        if let quota = report.quotaWindows.first(where: { $0.isCurrent(at: now) }) {
+                        if let spend = model.thirdPartyTodaySpendLabels[report.id] {
+                            Text("今日 \(spend)")
+                                .fontWeight(.semibold)
+                                .foregroundStyle(BrandPalette.accent)
+                                .monospacedDigit()
+                        } else if let quota = report.quotaWindows.first(where: { $0.isCurrent(at: now) }) {
                             Text(quota.label).foregroundStyle(.secondary)
                             Text(AgentBridgeUsageLabels.quotaValue(quota)).monospacedDigit()
                         } else if let today = report.usage(for: now) {
-                            Text(AgentBridgeUsageLabels.dailyValue(today)).monospacedDigit()
+                            Text(AgentBridgeUsageLabels.compactTokensAndRequests(today)).monospacedDigit()
                         } else if !report.quotaWindows.isEmpty {
                             Text("上次额度 · 待更新").foregroundStyle(.secondary)
                         } else {

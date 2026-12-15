@@ -78,6 +78,8 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         var weeklyResetsAt: Date?
         var antigravityQuota: AntigravityQuotaBridgeSnapshot?
         var thirdPartyReports: [AgentBridgeReport] = []
+        var thirdPartyTodaySpendLabels: [String: String] = [:]
+        var apiBudgetSummary: SharedUsageSummary.BudgetSummary?
         var connectedSources = "Antigravity · Codex"
         var enabledSources: [DevTaskSource] = DevTaskSource.allCases
 
@@ -113,6 +115,7 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
     private var latestCursor: ExternalAgentMonitorSnapshot?
     private var latestCursorConnected = false
     private var latestThirdPartyReports: [AgentBridgeReport] = []
+    private var latestAPIBudget: SharedUsageSummary.BudgetSummary?
     private var connectedSourcesLabel = "Antigravity · Codex"
     private var shortTagResolver: (DevTaskSource) -> String = { AgentVisibilityPreferences.defaultShortTag(for: $0) }
 
@@ -226,6 +229,8 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         cursorSnapshot: ExternalAgentMonitorSnapshot? = nil,
         cursorConnected: Bool = false,
         thirdPartyReports: [AgentBridgeReport] = [],
+        thirdPartyTodaySpendLabels: [String: String] = [:],
+        apiBudgetSummary: SharedUsageSummary.BudgetSummary? = nil,
         connectedSources: String,
         enabledSources: [DevTaskSource] = DevTaskSource.allCases,
         shortTagResolver: ((DevTaskSource) -> String)? = nil
@@ -244,6 +249,10 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
         latestCursor = cursorSnapshot
         latestCursorConnected = cursorConnected
         latestThirdPartyReports = thirdPartyReports
+        if model.thirdPartyTodaySpendLabels != thirdPartyTodaySpendLabels {
+            model.thirdPartyTodaySpendLabels = thirdPartyTodaySpendLabels
+        }
+        latestAPIBudget = apiBudgetSummary
         connectedSourcesLabel = connectedSources.isEmpty ? "额度终端" : connectedSources
         if let shortTagResolver {
             self.shortTagResolver = shortTagResolver
@@ -575,6 +584,7 @@ final class LiveIslandStatusItemController: NSObject, NSPopoverDelegate {
 
     private func refreshSessionsAndQuota(now: Date) {
         model.connectedSources = connectedSourcesLabel
+        model.apiBudgetSummary = latestAPIBudget
         model.antigravityQuota = latestAntigravityConnected ? latestAntigravity?.quotaBridge : nil
         model.thirdPartyReports = latestThirdPartyReports
         if let summary = latestProgress?.statusSummary {

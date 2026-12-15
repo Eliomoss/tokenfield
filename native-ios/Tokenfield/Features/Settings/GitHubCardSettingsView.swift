@@ -72,13 +72,36 @@ struct GitHubCardSettingsView: View {
     @Environment(GeminiCLIMonitorStore.self) private var geminiCLIMonitor
     @Environment(CursorMonitorStore.self) private var cursorMonitor
     @Environment(AgentBridgeMonitorStore.self) private var agentBridge
+    @Environment(ThirdPartyAgentPricingStore.self) private var thirdPartyPricing
     @Environment(AgentVisibilityPreferences.self) private var agentVisibility
     @Environment(\.isPageActive) private var isPageActive
 
     @State private var previewModel = GitHubCardPreviewModel()
     @State private var copiedReadme = false
     @State private var selectingRepoFolder = false
+    @State private var showingCardCustomCurrencySheet = false
     @State private var previewTheme: GitHubCardTheme = .light
+
+    private enum CardCurrencyTab: Hashable {
+        case followApp, cny, usd, custom
+    }
+
+    private var selectedCardCurrencyTab: CardCurrencyTab {
+        switch publisher.config.cardCurrencyChoice {
+        case .followApp: return .followApp
+        case .fixed(let dc):
+            if dc.code == "CNY" { return .cny }
+            if dc.code == "USD" { return .usd }
+            return .custom
+        }
+    }
+
+    private var activeCustomCardCurrency: DisplayCurrency? {
+        if case .fixed(let dc) = publisher.config.cardCurrencyChoice, !dc.isPrimaryBuiltIn {
+            return dc
+        }
+        return nil
+    }
 
     private var enabledThirdPartyReports: [AgentBridgeReport] {
         agentBridge.reports
@@ -105,6 +128,7 @@ struct GitHubCardSettingsView: View {
             geminiCLISnapshot: geminiCLIMonitor.snapshot,
             cursorSnapshot: cursorMonitor.snapshot,
             thirdPartyReports: enabledThirdPartyReports,
+            thirdPartyPricing: thirdPartyPricing.configs,
             accounts: store.accounts,
             usages: store.usage,
             catalog: store.catalog,
@@ -124,6 +148,11 @@ struct GitHubCardSettingsView: View {
         hasher.combine(publisher.config.accentTheme)
         hasher.combine(publisher.config.dailyChartStyle)
         hasher.combine(publisher.config.cardLanguage)
+        hasher.combine(publisher.config.cardCurrencyChoice)
+        hasher.combine(store.settings.effectiveDisplayCurrency)
+        hasher.combine(store.settings.usdRate)
+        hasher.combine(store.settings.exchangeRatesPerUSD)
+        hasher.combine(store.settings.customCurrencyRatesPerUSD)
         hasher.combine(publisher.cachedDeviceLedger.count)
         hasher.combine(publisher.cachedOtherLedgers.count)
         hasher.combine(codexMonitor.snapshot?.sessions.count ?? 0)
@@ -132,13 +161,14 @@ struct GitHubCardSettingsView: View {
         hasher.combine(claudeCodeMonitor.snapshot?.dailyTokenUsage.count ?? 0)
         hasher.combine(geminiCLIMonitor.snapshot?.dailyTokenUsage.count ?? 0)
         hasher.combine(enabledThirdPartyReports.map { "\($0.id):\($0.displayName):\($0.updatedAt.timeIntervalSince1970)" })
+        hasher.combine(thirdPartyPricing.configs)
         return hasher.finalize()
     }
 
     var body: some View {
         @Bindable var publisher = publisher
         let thirdPartyAgents = availableThirdPartyAgents
-        let renderOptions = publisher.config.renderOptions(availableThirdPartyAgents: thirdPartyAgents)
+        let renderOptions = publisher.config.renderOptions(availableThirdPartyAgents: thirdPartyAgents, settings: store.settings)
         let summary = previewModel.summary
         let readmeSnippet = GitHubCardReadmeSnippet.markdown(
             repository: publisher.config.sanitizedRepository ?? publisher.config.repository
@@ -164,7 +194,7 @@ struct GitHubCardSettingsView: View {
                 input: currentInput,
                 cachedDeviceLedger: publisher.cachedDeviceLedger,
                 cachedOtherLedgers: publisher.cachedOtherLedgers,
-                options: publisher.config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents)
+                options: publisher.config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents, settings: store.settings)
             )
         }
         .onChange(of: previewRefreshKey) { _, _ in
@@ -173,12 +203,29 @@ struct GitHubCardSettingsView: View {
                 input: currentInput,
                 cachedDeviceLedger: publisher.cachedDeviceLedger,
                 cachedOtherLedgers: publisher.cachedOtherLedgers,
-                options: publisher.config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents)
+                options: publisher.config.renderOptions(availableThirdPartyAgents: availableThirdPartyAgents, settings: store.settings)
             )
         }
         .onChange(of: self.publisher.config.sanitizedDeviceFilename) { _, _ in
             guard isPageActive else { return }
             Task { await self.publisher.refreshCachedLedgers() }
+        }
+        .sheet(isPresented: $showingCardCustomCurrencySheet) {
+            CustomDisplayCurrencySheet(
+                initialCurrency: activeCustomCardCurrency ?? store.settings.customDisplayCurrency ?? DisplayCurrency(code: "EUR", symbol: "€"),
+                settings: store.settings
+            ) { chosen, manualRate in
+                if let manualRate {
+                    _ = store.setManualCurrencyRate(code: chosen.code, ratePerUSD: manualRate)
+                }
+                if chosen.code == "CNY" {
+                    publisher.config.cardCurrencyChoice = .fixed(.cny)
+                } else if chosen.code == "USD" {
+                    publisher.config.cardCurrencyChoice = .fixed(.usd)
+                } else {
+                    publisher.config.cardCurrencyChoice = .fixed(chosen)
+                }
+            }
         }
         .fileImporter(
             isPresented: $selectingRepoFolder,
@@ -252,12 +299,12 @@ struct GitHubCardSettingsView: View {
                 Text("目标仓库（owner/repo）")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                TextField(GitHubCardConfig.defaultRepository, text: publisher.config.repository)
+                TextField("owner/owner", text: publisher.config.repository)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.subheadline, design: .monospaced))
                     .accessibilityIdentifier("settings.github-card.repository")
                 if !repoValid {
-                    Text("请输入有效的 owner/repo 格式，例如 yourname/yourname。")
+                    Text("请输入有效的 owner/repo 格式，例如 octocat/octocat。")
                         .font(.caption2)
                         .foregroundStyle(BrandPalette.critical)
                 }
@@ -660,6 +707,52 @@ struct GitHubCardSettingsView: View {
                 }
             }
 
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("卡片币种")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        CohesiveSegmentedBar(
+                            items: [
+                                .init(CardCurrencyTab.followApp, title: "跟随应用（\(store.settings.effectiveDisplayCurrency.code)）"),
+                                .init(CardCurrencyTab.cny, title: "人民币 ¥"),
+                                .init(CardCurrencyTab.usd, title: "美元 $"),
+                                .init(
+                                    CardCurrencyTab.custom,
+                                    title: activeCustomCardCurrency.map { "自定义 · \($0.code)" } ?? "自定义"
+                                )
+                            ],
+                            selection: Binding(
+                                get: { selectedCardCurrencyTab },
+                                set: { tab in
+                                    switch tab {
+                                    case .followApp:
+                                        self.publisher.config.cardCurrencyChoice = .followApp
+                                    case .cny:
+                                        self.publisher.config.cardCurrencyChoice = .fixed(.cny)
+                                    case .usd:
+                                        self.publisher.config.cardCurrencyChoice = .fixed(.usd)
+                                    case .custom:
+                                        showingCardCustomCurrencySheet = true
+                                    }
+                                }
+                            )
+                        )
+                        .accessibilityIdentifier("settings.github-card.currency")
+
+                        if selectedCardCurrencyTab == .custom {
+                            Button("更改…") {
+                                showingCardCustomCurrencySheet = true
+                            }
+                            .buttonStyle(ContinuumGlassButtonStyle())
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                Spacer(minLength: 4)
+            }
+
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("展示等价 API 价值")
@@ -969,7 +1062,7 @@ private struct GitHubCardStatsPreviewTile: View {
                 miniKPI(isEN ? "Total Tokens" : "累计总 Token", GitHubCardSVGRenderer.formatInteger(summary.cumulativeTokens), primary, muted)
                 miniKPI(isEN ? "Today" : "今日 Token", GitHubCardSVGRenderer.formatInteger(summary.todayTokens), accent, muted)
                 if options.showAPIValue {
-                    miniKPI(isEN ? "Est. API Value" : "等价 API 价值", GitHubCardSVGRenderer.formatMoney(summary.equivalentAPIValue, currency: summary.displayCurrency), primary, muted)
+                    miniKPI(isEN ? "Est. API Value" : "等价 API 价值", GitHubCardSVGRenderer.formatMoney(summary.equivalentAPIValue, displayCurrency: summary.resolvedDisplayCurrency), primary, muted)
                 } else {
                     miniKPI(isEN ? "Active Streak" : "连续活跃", isEN ? "\(summary.currentStreakDays)d" : "\(summary.currentStreakDays) 天", primary, muted)
                 }
