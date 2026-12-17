@@ -2,7 +2,7 @@
   "version": "1.1.2beta3",
   "build": 13,
   "releasedAt": "2026-12-15",
-  "downloadURL": "https://github.com/Lysandrazyq/tokenfield/releases/latest/download/Tokenfield-1.1.2beta3-macOS-arm64.dmg",
+  "downloadURL": "https://github.com/Eliomoss/tokenfield/releases/latest/download/Tokenfield-1.1.2beta3-macOS-arm64.dmg",
   "sha256": "d5c6b6892293237ce03770709c5704a5d0d3e35041cab2908cbc4a8a926537f5",
   "notes": [
     "Codex 额度恢复提醒改为「真正可用才通知」：周额度耗尽期间彻底屏蔽 5 小时误报，仅当所有受限窗口恢复可用时提醒",
