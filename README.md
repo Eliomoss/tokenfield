@@ -4,7 +4,7 @@
 
 > 抬眼看进度，顺手查额度。面向 macOS（Apple 芯片）的原生 Swift / SwiftUI 多 AI 编程工具进度、双弧额度、第三方 Agent 桥接、订阅账本与 **GitHub 主页每日 Token 卡片**终端。
 
-[下载 Mac 最新版（v1.1.2beta3 · arm64）](https://github.com/Lysandrazyq/tokenfield/releases/latest) · [官网](https://eliomoss.github.io/tokenfield/) · [更新日志](CHANGELOG.md) · [构建说明](docs/BUILD.md)
+[下载 Mac 最新版（v1.1.2beta3 · arm64）](https://github.com/Eliomoss/tokenfield/releases/latest) · [官网](https://eliomoss.github.io/tokenfield/) · [更新日志](CHANGELOG.md) · [构建说明](docs/BUILD.md)
 
 <p>
   <a href="https://www.producthunt.com/products/tokenfield?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-tokenfield" target="_blank" rel="noopener noreferrer">
@@ -107,20 +107,20 @@
 ### 方式一：Homebrew 一行安装（推荐）
 
 ```bash
-brew install --cask lysandrazyq/tap/tokenfield
+brew install --cask eliomoss/tap/tokenfield
 ```
 
-> 如使用 Homebrew 7+ 且提示首次信任第三方 Tap，先执行一次 `brew trust lysandrazyq/tap` 即可。
+> 如使用 Homebrew 7+ 且提示首次信任第三方 Tap，先执行一次 `brew trust eliomoss/tap` 即可。
 
 后续升级直接执行：
 
 ```bash
-brew upgrade --cask lysandrazyq/tap/tokenfield
+brew upgrade --cask eliomoss/tap/tokenfield
 ```
 
 ### 方式二：下载 DMG 安装包
 
-1. 前往 [Releases](https://github.com/Lysandrazyq/tokenfield/releases/latest) 下载 `Tokenfield-1.1.2beta3-macOS-arm64.dmg`。
+1. 前往 [Releases](https://github.com/Eliomoss/tokenfield/releases/latest) 下载 `Tokenfield-1.1.2beta3-macOS-arm64.dmg`。
 2. 更新前请先正常退出旧版应用，将「额度终端.app」拖入 `Applications`（包内附带「卸载旧版本.app」，移走旧副本时保留账本与设置）。
 
 > **首次打开说明**：当前开源发行包采用本机临时签名（未经过 Apple 公证）。首次打开如遇系统提示，可先核对 `.sha256` 校验和，再在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行 `xattr -dr com.apple.quarantine "/Applications/额度终端.app"`。
