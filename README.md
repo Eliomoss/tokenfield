@@ -4,7 +4,7 @@
 
 > 抬眼看进度，顺手查额度。面向 macOS（Apple 芯片）的原生 Swift / SwiftUI 多 AI 编程工具进度、双弧额度、第三方 Agent 桥接、订阅账本与 **GitHub 主页每日 Token 卡片**终端。
 
-[下载 Mac 最新版（v1.1.2beta3 · arm64）](https://github.com/Lysandrazyq/tokenfield/releases/latest) · [官网](https://lysandrazyq.github.io/tokenfield/) · [更新日志](CHANGELOG.md) · [构建说明](docs/BUILD.md)
+[下载 Mac 最新版（v1.1.2beta3 · arm64）](https://github.com/Lysandrazyq/tokenfield/releases/latest) · [官网](https://eliomoss.github.io/tokenfield/) · [更新日志](CHANGELOG.md) · [构建说明](docs/BUILD.md)
 
 <p>
   <a href="https://www.producthunt.com/products/tokenfield?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-tokenfield" target="_blank" rel="noopener noreferrer">
