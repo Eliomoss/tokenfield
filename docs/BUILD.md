@@ -2,7 +2,7 @@
 
 **简体中文** · [English](BUILD.en.md)
 
-原生项目使用 SwiftUI 和本地 Swift Package，最低运行环境为 **macOS 14**、**iOS 17**。GitHub Releases 与 Homebrew Tap（`brew install --cask lysandrazyq/tap/tokenfield`）目前提供 Apple Silicon（`arm64`）Mac 安装包；iPhone 版可在 Xcode 中使用自己的签名编译安装。
+原生项目使用 SwiftUI 和本地 Swift Package，最低运行环境为 **macOS 14**、**iOS 17**。GitHub Releases 与 Homebrew Tap（`brew install --cask eliomoss/tap/tokenfield`）目前提供 Apple Silicon（`arm64`）Mac 安装包；iPhone 版可在 Xcode 中使用自己的签名编译安装。
 
 ## 运行与打包
 
