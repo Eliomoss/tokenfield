@@ -57,11 +57,11 @@
         '<li><strong>AppKit 单页隔离容器与原生 120Hz Liquid Glass</strong>：每页独立托管 <code>NSHostingController</code>，隐藏页离树释放计算；侧栏左上角切换为真实应用图标。</li>'
       ].join(''),
       installTitle: '首次安装说明',
-      installBody: '推荐使用 Homebrew 一行安装（brew install --cask lysandrazyq/tap/tokenfield），或下载 DMG 将「额度终端.app」拖入「应用程序」。当前开源安装包采用临时签名（未经过 Apple 公证），首次打开如遇系统提示，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行 xattr -dr com.apple.quarantine "/Applications/额度终端.app"。',
+      installBody: '推荐使用 Homebrew 一行安装（brew install --cask eliomoss/tap/tokenfield），或下载 DMG 将「额度终端.app」拖入「应用程序」。当前开源安装包采用临时签名（未经过 Apple 公证），首次打开如遇系统提示，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端运行 xattr -dr com.apple.quarantine "/Applications/额度终端.app"。',
       footerCopy: 'Tokenfield 额度终端 · v1.1.2beta3 开源版',
       footerIssues: '反馈与建议 ↗',
       lbRaw: '原图 ↗',
-      githubUrl: 'https://github.com/Lysandrazyq/tokenfield',
+      githubUrl: 'https://github.com/Eliomoss/tokenfield',
       screens: {
         live: { title: '实时进度', caption: '内置 5 源 + 第三方 Agent 同屏追踪 · 零对话正文存储' },
         overview: { title: '概览与账本', caption: '5h/7d 双池额度、12 周热力图与多币种账单一屏汇总' }
@@ -134,11 +134,11 @@
         '<li><strong>AppKit Isolated Page Container &amp; Native App Icon</strong>: Isolated per-page <code>NSHostingController</code> with 120Hz Liquid Glass and real App Icon in the sidebar header.</li>'
       ].join(''),
       installTitle: 'First-Launch Note',
-      installBody: 'Install in one command via Homebrew (brew install --cask lysandrazyq/tap/tokenfield), or download the DMG and drag Tokenfield into Applications. Open-source builds are ad-hoc signed (not Apple notarized): choose Open Anyway in System Settings → Privacy & Security, or run xattr -dr com.apple.quarantine "/Applications/额度终端.app".',
+      installBody: 'Install in one command via Homebrew (brew install --cask eliomoss/tap/tokenfield), or download the DMG and drag Tokenfield into Applications. Open-source builds are ad-hoc signed (not Apple notarized): choose Open Anyway in System Settings → Privacy & Security, or run xattr -dr com.apple.quarantine "/Applications/额度终端.app".',
       footerCopy: 'Tokenfield · v1.1.2beta3 Open Source',
       footerIssues: 'Issues & Feedback ↗',
       lbRaw: 'Full Size ↗',
-      githubUrl: 'https://github.com/Lysandrazyq/tokenfield/blob/main/README.en.md',
+      githubUrl: 'https://github.com/Eliomoss/tokenfield/blob/main/README.en.md',
       screens: {
         live: { title: 'Live Activity', caption: 'Track 5 built-in + third-party AI agents at once · Zero prompt storage' },
         overview: { title: 'Overview & Ledger', caption: 'Dual-pool 5h/7d quotas, 12-week heatmap & multi-currency ledger in one view' }
@@ -445,7 +445,7 @@
   const brewCmdEl = document.getElementById('brewCmd');
   let brewCopyTimer = null;
   brewCopyBtn?.addEventListener('click', async () => {
-    const cmd = brewCmdEl?.textContent?.trim() || 'brew install --cask lysandrazyq/tap/tokenfield';
+    const cmd = brewCmdEl?.textContent?.trim() || 'brew install --cask eliomoss/tap/tokenfield';
     try {
       await navigator.clipboard.writeText(cmd);
     } catch {
